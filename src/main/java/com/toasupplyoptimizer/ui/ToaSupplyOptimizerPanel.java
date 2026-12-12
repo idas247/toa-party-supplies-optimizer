@@ -1,6 +1,5 @@
 package com.toasupplyoptimizer.ui;
 
-import com.toasupplyoptimizer.dev.DevPartySimulator;
 import com.toasupplyoptimizer.model.AccountSharingType;
 import com.toasupplyoptimizer.model.BundleType;
 import com.toasupplyoptimizer.model.OptimizerPreferences;
@@ -9,17 +8,14 @@ import com.toasupplyoptimizer.model.RaidInvocations;
 import com.toasupplyoptimizer.model.SupplyInvocation;
 import com.toasupplyoptimizer.solver.DropPlanGenerator;
 import com.toasupplyoptimizer.solver.OptimizationResult;
-import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
-import java.awt.GridLayout;
 import java.awt.Insets;
 import java.util.List;
 import java.util.Map;
-import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 import java.util.function.LongConsumer;
@@ -44,8 +40,7 @@ import net.runelite.client.ui.PluginPanel;
 /**
  * Main RuneLite side panel for ToA Supply Optimizer:
  * displays active invocations, group pick recommendations (Life = Green, Chaos = Orange, Power = Cyan),
- * Spirit #1 target-hit chance, minimal drop/sharing plan, party supplies, clean strategy presets,
- * and an interactive Dev / Offline Party Simulator when running with {@code --developer-mode}.
+ * Spirit #1 target-hit chance, minimal drop/sharing plan, party supplies, and clean strategy presets.
  */
 public class ToaSupplyOptimizerPanel extends PluginPanel
 {
@@ -54,14 +49,12 @@ public class ToaSupplyOptimizerPanel extends PluginPanel
 	private final Consumer<RaidInvocations> onInvocationsOverride;
 	private final IntConsumer onSpiritPassOverride;
 	private final LongConsumer onToggleShareable;
-	private final BiConsumer<Long, DevPartySimulator.SimMemberAction> onSimMemberAction;
 	private final Consumer<PlayerSupplyState> onUpsertTeammate;
 	private final LongConsumer onRemoveTeammate;
 	private final LongPredicate isEditableMember;
 
 	private boolean updatingInvocationsUi = false;
 	private int lastSpiritPass = 1;
-	private boolean lastSimActive = false;
 
 	// Context controls
 	private final JButton spirit1Btn;
@@ -78,50 +71,26 @@ public class ToaSupplyOptimizerPanel extends PluginPanel
 	private final JPanel partyListCard;
 	private final PreferenceControlsPanel preferenceControlsPanel;
 
-	// Pre-Raid Supply Planner / Simulator controls (placed at bottom, collapsed by default)
-	private final boolean developerMode;
-	private JPanel plannerCard;
-	private JPanel plannerBody;
-	private JButton plannerToggleBtn;
-	private boolean plannerExpanded = false;
-	private JLabel simBannerLabel;
-	private JButton simCurrentPartyBtn;
-	private JButton addMemberBtn;
-	private JButton rerollBtn;
-	private JButton advanceSpirit2Btn;
-	private JButton exitSimBtn;
-	private JPanel simInspectorContainer;
-
 	private RaidInvocations lastInvocations = RaidInvocations.DEFAULT;
 
 	public ToaSupplyOptimizerPanel(
 		OptimizerPreferences initialPrefs,
-		boolean developerMode,
 		Consumer<OptimizerPreferences> onPreferencesChanged,
 		Consumer<RaidInvocations> onInvocationsOverride,
 		IntConsumer onSpiritPassOverride,
 		LongConsumer onToggleShareable,
 		Consumer<PlayerSupplyState> onUpsertTeammate,
 		LongConsumer onRemoveTeammate,
-		LongPredicate isEditableMember,
-		Runnable onSimulateCurrentParty,
-		Consumer<DevPartySimulator.ScenarioPreset> onLoadSimScenario,
-		IntConsumer onBuildRandomSimGroup,
-		Runnable onRerollSimBundles,
-		Runnable onAdvanceToSpirit2,
-		Runnable onExitSimMode,
-		BiConsumer<Long, DevPartySimulator.SimMemberAction> onSimMemberAction
+		LongPredicate isEditableMember
 	)
 	{
 		super(true);
-		this.developerMode = developerMode;
 		this.onInvocationsOverride = onInvocationsOverride;
 		this.onSpiritPassOverride = onSpiritPassOverride;
 		this.onToggleShareable = onToggleShareable;
 		this.onUpsertTeammate = onUpsertTeammate;
 		this.onRemoveTeammate = onRemoveTeammate;
 		this.isEditableMember = isEditableMember;
-		this.onSimMemberAction = onSimMemberAction;
 
 		setLayout(new BoxLayout(this, BoxLayout.Y_AXIS));
 		setBackground(ColorScheme.DARK_GRAY_COLOR);
@@ -223,214 +192,6 @@ public class ToaSupplyOptimizerPanel extends PluginPanel
 		preferenceControlsPanel = new PreferenceControlsPanel(initialPrefs, onPreferencesChanged);
 		preferenceControlsPanel.setAlignmentX(LEFT_ALIGNMENT);
 		add(preferenceControlsPanel);
-		// Developer-only Supply Simulator Card at the bottom (strictly gated behind --developer-mode)
-		if (developerMode)
-		{
-			add(Box.createRigidArea(new Dimension(0, 8)));
-			plannerCard = createPreRaidPlannerCard(
-				developerMode,
-				onSimulateCurrentParty,
-				onLoadSimScenario,
-				onBuildRandomSimGroup,
-				onRerollSimBundles,
-				onAdvanceToSpirit2,
-				onExitSimMode
-			);
-			add(plannerCard);
-		}
-	}
-
-	private JPanel createPreRaidPlannerCard(
-		boolean devMode,
-		Runnable onSimulateCurrentParty,
-		Consumer<DevPartySimulator.ScenarioPreset> onLoadSimScenario,
-		IntConsumer onBuildRandomSimGroup,
-		Runnable onRerollSimBundles,
-		Runnable onAdvanceToSpirit2,
-		Runnable onExitSimMode
-	)
-	{
-		JPanel card = new JPanel();
-		card.setLayout(new BoxLayout(card, BoxLayout.Y_AXIS));
-		card.setBackground(ColorScheme.DARKER_GRAY_COLOR);
-		card.setAlignmentX(LEFT_ALIGNMENT);
-		card.setBorder(BorderFactory.createCompoundBorder(
-			BorderFactory.createLineBorder(ColorScheme.MEDIUM_GRAY_COLOR),
-			BorderFactory.createEmptyBorder(8, 8, 8, 8)
-		));
-
-		plannerToggleBtn = new JButton("Supply Planner [+]");
-		plannerToggleBtn.setFont(FontManager.getRunescapeBoldFont());
-		plannerToggleBtn.setForeground(Color.WHITE);
-		plannerToggleBtn.setBackground(ColorScheme.DARK_GRAY_COLOR);
-		plannerToggleBtn.setFocusPainted(false);
-		plannerToggleBtn.setAlignmentX(LEFT_ALIGNMENT);
-		plannerToggleBtn.setMaximumSize(new Dimension(Integer.MAX_VALUE, 26));
-		card.add(plannerToggleBtn);
-
-		plannerBody = new JPanel();
-		plannerBody.setLayout(new BoxLayout(plannerBody, BoxLayout.Y_AXIS));
-		plannerBody.setBackground(ColorScheme.DARKER_GRAY_COLOR);
-		plannerBody.setAlignmentX(LEFT_ALIGNMENT);
-		plannerBody.setVisible(false);
-
-		plannerBody.add(Box.createRigidArea(new Dimension(0, 6)));
-		simBannerLabel = wrappedSmallLabel("Open ToA Party Board to auto-load invos, then simulate your party.");
-		simBannerLabel.setForeground(AMBER);
-		plannerBody.add(simBannerLabel);
-		plannerBody.add(Box.createRigidArea(new Dimension(0, 6)));
-
-		// Primary action: Simulate using current party + board invocations
-		JPanel primaryRow = new JPanel(new GridLayout(1, 2, 4, 0));
-		primaryRow.setBackground(ColorScheme.DARKER_GRAY_COLOR);
-		primaryRow.setAlignmentX(LEFT_ALIGNMENT);
-		primaryRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, 24));
-
-		simCurrentPartyBtn = smallButton("Sim My Party");
-		simCurrentPartyBtn.setToolTipText("Start a pre-raid dry run using your current party and active invocations");
-		simCurrentPartyBtn.addActionListener(e ->
-		{
-			if (onSimulateCurrentParty != null)
-			{
-				onSimulateCurrentParty.run();
-			}
-		});
-
-		addMemberBtn = smallButton("+ Add Member");
-		addMemberBtn.setToolTipText("Add another party member to your pre-raid dry run");
-		addMemberBtn.addActionListener(e ->
-		{
-			int targetPass = lastSpiritPass;
-			if (!lastSimActive)
-			{
-				if (onSimulateCurrentParty == null || !simCurrentPartyBtn.isEnabled())
-				{
-					return;
-				}
-				onSimulateCurrentParty.run();
-				// Auto-starting a pre-raid dry run always starts on Spirit #1
-				targetPass = 1;
-			}
-			openTeammateEditorForPass(null, false, targetPass);
-		});
-
-		primaryRow.add(simCurrentPartyBtn);
-		primaryRow.add(addMemberBtn);
-		plannerBody.add(primaryRow);
-		plannerBody.add(Box.createRigidArea(new Dimension(0, 4)));
-
-		// Action row: Re-Roll | -> Spirit #2 | Exit Sim
-		JPanel actionRow = new JPanel(new GridLayout(1, 3, 4, 0));
-		actionRow.setBackground(ColorScheme.DARKER_GRAY_COLOR);
-		actionRow.setAlignmentX(LEFT_ALIGNMENT);
-		actionRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, 24));
-
-		rerollBtn = smallButton("Re-Roll");
-		rerollBtn.setToolTipText("Roll fresh Life / Chaos / Power bundles under current invocations");
-		rerollBtn.addActionListener(e ->
-		{
-			if (onRerollSimBundles != null)
-			{
-				onRerollSimBundles.run();
-			}
-		});
-
-		advanceSpirit2Btn = smallButton("Spirit #2");
-		advanceSpirit2Btn.setToolTipText("Apply Spirit #1 picks + drops, burn Paths 3-4, and roll Spirit #2");
-		advanceSpirit2Btn.setEnabled(false);
-		advanceSpirit2Btn.addActionListener(e ->
-		{
-			if (onAdvanceToSpirit2 != null)
-			{
-				onAdvanceToSpirit2.run();
-			}
-		});
-
-		exitSimBtn = smallButton("Exit Sim");
-		exitSimBtn.setEnabled(false);
-		exitSimBtn.addActionListener(e ->
-		{
-			if (onExitSimMode != null)
-			{
-				onExitSimMode.run();
-			}
-		});
-
-		actionRow.add(rerollBtn);
-		actionRow.add(advanceSpirit2Btn);
-		actionRow.add(exitSimBtn);
-		plannerBody.add(actionRow);
-
-		// Dev-mode extra presets & quick size generator (hidden in production builds)
-		if (devMode)
-		{
-			plannerBody.add(Box.createRigidArea(new Dimension(0, 6)));
-			JLabel devLbl = smallLabel("Dev Presets:");
-			devLbl.setForeground(AMBER);
-			plannerBody.add(devLbl);
-			plannerBody.add(Box.createRigidArea(new Dimension(0, 2)));
-
-			JPanel presetRow = new JPanel(new BorderLayout(4, 0));
-			presetRow.setBackground(ColorScheme.DARKER_GRAY_COLOR);
-			presetRow.setAlignmentX(LEFT_ALIGNMENT);
-			presetRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, 24));
-
-			JComboBox<DevPartySimulator.ScenarioPreset> presetCombo = new JComboBox<>(DevPartySimulator.ScenarioPreset.values());
-			presetCombo.setFont(FontManager.getRunescapeSmallFont());
-
-			JButton loadBtn = smallButton("Load");
-			loadBtn.addActionListener(e ->
-			{
-				DevPartySimulator.ScenarioPreset selected = (DevPartySimulator.ScenarioPreset) presetCombo.getSelectedItem();
-				if (selected != null && onLoadSimScenario != null)
-				{
-					onLoadSimScenario.accept(selected);
-				}
-			});
-			presetRow.add(presetCombo, BorderLayout.CENTER);
-			presetRow.add(loadBtn, BorderLayout.EAST);
-			plannerBody.add(presetRow);
-			plannerBody.add(Box.createRigidArea(new Dimension(0, 4)));
-
-			JPanel sizeRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
-			sizeRow.setBackground(ColorScheme.DARKER_GRAY_COLOR);
-			sizeRow.setAlignmentX(LEFT_ALIGNMENT);
-			sizeRow.add(smallLabel("Quick size:"));
-			JSpinner sizeSpinner = new JSpinner(new SpinnerNumberModel(3, 1, 8, 1));
-			sizeSpinner.setFont(FontManager.getRunescapeSmallFont());
-			sizeSpinner.setPreferredSize(new Dimension(42, 22));
-			sizeRow.add(sizeSpinner);
-			JButton newGroupBtn = smallButton("New Group");
-			newGroupBtn.addActionListener(e ->
-			{
-				if (onBuildRandomSimGroup != null)
-				{
-					onBuildRandomSimGroup.accept((Integer) sizeSpinner.getValue());
-				}
-			});
-			sizeRow.add(newGroupBtn);
-			plannerBody.add(sizeRow);
-		}
-
-		// Interactive per-player bundle rolls & lock-in overrides
-		simInspectorContainer = new JPanel();
-		simInspectorContainer.setLayout(new BoxLayout(simInspectorContainer, BoxLayout.Y_AXIS));
-		simInspectorContainer.setBackground(ColorScheme.DARKER_GRAY_COLOR);
-		simInspectorContainer.setAlignmentX(LEFT_ALIGNMENT);
-		plannerBody.add(simInspectorContainer);
-
-		card.add(plannerBody);
-
-		plannerToggleBtn.addActionListener(e ->
-		{
-			plannerExpanded = !plannerExpanded;
-			plannerBody.setVisible(plannerExpanded);
-			plannerToggleBtn.setText(plannerExpanded ? "Supply Planner [-]" : "Supply Planner [+]");
-			revalidate();
-			repaint();
-		});
-
-		return card;
 	}
 
 	public void syncPreferences(OptimizerPreferences prefs)
@@ -440,8 +201,6 @@ public class ToaSupplyOptimizerPanel extends PluginPanel
 
 	public void updateState(
 		boolean inParty,
-		boolean inRaid,
-		boolean simulationActive,
 		int spiritPass,
 		RaidInvocations invocations,
 		List<PlayerSupplyState> members,
@@ -452,77 +211,14 @@ public class ToaSupplyOptimizerPanel extends PluginPanel
 		final int savedScrollY = (enclosingScroll != null && enclosingScroll.getVerticalScrollBar() != null)
 			? enclosingScroll.getVerticalScrollBar().getValue()
 			: -1;
-		final int oldPlannerY = plannerCard != null ? plannerCard.getY() : 0;
-		final boolean viewingPlanner = enclosingScroll != null
-			&& plannerExpanded
-			&& savedScrollY > 0
-			&& (savedScrollY + enclosingScroll.getViewport().getExtentSize().height) >= oldPlannerY;
 
 		lastInvocations = invocations;
 		lastSpiritPass = spiritPass;
-		lastSimActive = simulationActive;
 
-		if (simulationActive)
-		{
-			partyStatusLabel.setText(String.format("PRE-RAID PLANNER | %d players (local dry run)", members.size()));
-			partyStatusLabel.setForeground(AMBER);
-		}
-		else
-		{
-			partyStatusLabel.setText(inParty
-				? String.format("RuneLite Party Active | %d member%s", members.size(), members.size() == 1 ? "" : "s")
-				: "Solo mode (join RuneLite Party for group sync)");
-			partyStatusLabel.setForeground(inParty ? BundleType.LIFE.getColor() : ColorScheme.LIGHT_GRAY_COLOR);
-		}
-
-		if (plannerCard != null)
-		{
-			plannerCard.setVisible(developerMode);
-		}
-		if (exitSimBtn != null)
-		{
-			exitSimBtn.setEnabled(simulationActive);
-		}
-		if (advanceSpirit2Btn != null)
-		{
-			advanceSpirit2Btn.setEnabled(simulationActive && spiritPass == 1);
-		}
-		boolean ready = developerMode || invocations.isDetectedFromBoard() || simulationActive;
-		if (simCurrentPartyBtn != null)
-		{
-			simCurrentPartyBtn.setEnabled(!inRaid && ready);
-		}
-		if (addMemberBtn != null)
-		{
-			addMemberBtn.setEnabled(!inRaid && ready && members.size() < 8);
-		}
-		if (rerollBtn != null)
-		{
-			rerollBtn.setEnabled(simulationActive || (!inRaid && ready));
-		}
-		if (simBannerLabel != null)
-		{
-			if (simulationActive)
-			{
-				simBannerLabel.setText("<html><body style='width: 170px'>Dry run active (local only). Click L/C/P/Wait or + Add Member to test scenarios.</body></html>");
-				simBannerLabel.setForeground(AMBER);
-			}
-			else if (invocations.isDetectedFromBoard())
-			{
-				simBannerLabel.setText("<html><body style='width: 170px'>Board invos loaded (RL " + invocations.getRaidLevel()
-					+ ", " + escapeHtml(invocations.getSupplyInvocation().getDisplayName()) + "). Ready to simulate!</body></html>");
-				simBannerLabel.setForeground(BundleType.LIFE.getColor());
-			}
-			else
-			{
-				simBannerLabel.setText("<html><body style='width: 170px'>Open the ToA Party Board in the lobby to load your raid invos, then click Sim My Party.</body></html>");
-				simBannerLabel.setForeground(AMBER);
-			}
-		}
-		if (simInspectorContainer != null)
-		{
-			renderSimInspector(simulationActive, spiritPass, members, result);
-		}
+		partyStatusLabel.setText(inParty
+			? String.format("RuneLite Party Active | %d member%s", members.size(), members.size() == 1 ? "" : "s")
+			: "Solo mode (join RuneLite Party for group sync)");
+		partyStatusLabel.setForeground(inParty ? BundleType.LIFE.getColor() : ColorScheme.LIGHT_GRAY_COLOR);
 
 		stylePassButton(spirit1Btn, spiritPass == 1);
 		stylePassButton(spirit2Btn, spiritPass == 2);
@@ -555,152 +251,11 @@ public class ToaSupplyOptimizerPanel extends PluginPanel
 				JScrollBar bar = enclosingScroll.getVerticalScrollBar();
 				if (bar != null)
 				{
-					int targetY = savedScrollY;
-					if (viewingPlanner && plannerCard != null)
-					{
-						int deltaY = plannerCard.getY() - oldPlannerY;
-						targetY = Math.max(0, savedScrollY + deltaY);
-					}
 					int maxPos = Math.max(0, bar.getMaximum() - bar.getVisibleAmount());
-					bar.setValue(Math.min(targetY, maxPos));
+					bar.setValue(Math.min(savedScrollY, maxPos));
 				}
 			});
 		}
-	}
-
-	private void renderSimInspector(
-		boolean simulationActive,
-		int spiritPass,
-		List<PlayerSupplyState> members,
-		OptimizationResult result
-	)
-	{
-		simInspectorContainer.removeAll();
-		if (!simulationActive || members == null || members.isEmpty())
-		{
-			return;
-		}
-
-		simInspectorContainer.add(Box.createRigidArea(new Dimension(0, 6)));
-		JLabel hdr = new JLabel("Simulated Rolls & What-If Locks:");
-		hdr.setFont(FontManager.getRunescapeBoldFont());
-		hdr.setForeground(Color.WHITE);
-		hdr.setAlignmentX(LEFT_ALIGNMENT);
-		simInspectorContainer.add(hdr);
-
-		Map<Long, BundleType> recPicks = (result != null && !result.isEmpty())
-			? result.getBestPlan().getPicksByMemberId()
-			: null;
-
-		for (PlayerSupplyState p : members)
-		{
-			simInspectorContainer.add(Box.createRigidArea(new Dimension(0, 4)));
-			JPanel box = new JPanel();
-			box.setLayout(new BoxLayout(box, BoxLayout.Y_AXIS));
-			box.setBackground(ColorScheme.DARK_GRAY_COLOR);
-			box.setBorder(BorderFactory.createEmptyBorder(4, 6, 4, 6));
-			box.setAlignmentX(LEFT_ALIGNMENT);
-
-			BundleType rec = recPicks == null ? null : recPicks.get(p.getMemberId());
-			BundleType passClaim = p.getSpiritPass() == spiritPass ? p.getClaimedBundle() : null;
-			boolean isWaiting = !p.hasScannedSpirit(spiritPass) && passClaim == null;
-
-			// Line 1: Player name on its own line so long 12-char RSNs never collide with status
-			JLabel nameLbl = new JLabel(p.getDisplayName());
-			nameLbl.setFont(FontManager.getRunescapeBoldFont());
-			nameLbl.setForeground(Color.WHITE);
-			nameLbl.setAlignmentX(LEFT_ALIGNMENT);
-			box.add(nameLbl);
-
-			// Line 2: Current pick / lock / waiting badge
-			JLabel statusBadge = new JLabel();
-			statusBadge.setFont(FontManager.getRunescapeSmallFont());
-			statusBadge.setAlignmentX(LEFT_ALIGNMENT);
-			if (isWaiting)
-			{
-				statusBadge.setText("Status: WAITING");
-				statusBadge.setForeground(AMBER);
-			}
-			else if (passClaim != null)
-			{
-				statusBadge.setText("LOCKED: " + passClaim.getDisplayName().toUpperCase());
-				statusBadge.setForeground(passClaim.getColor());
-			}
-			else if (rec != null)
-			{
-				statusBadge.setText("PICK: " + rec.getDisplayName().toUpperCase());
-				statusBadge.setForeground(rec.getColor());
-			}
-			box.add(statusBadge);
-
-			// Show exact 3 rolled bundles wrapped cleanly
-			if (!isWaiting)
-			{
-				for (BundleType b : BundleType.values())
-				{
-					boolean chosen = (p.getClaimedBundle() == b) || (p.getClaimedBundle() == null && rec == b);
-					String prefix = chosen ? "> " : "  ";
-					JLabel rollLbl = wrappedSmallLabel(prefix + b.getDisplayName() + ": " + p.getOffer(b).formatShort(false));
-					rollLbl.setForeground(chosen ? b.getColor() : ColorScheme.LIGHT_GRAY_COLOR);
-					box.add(rollLbl);
-				}
-			}
-
-			// 1-click override buttons: Auto | L | C | P | Wait | Edit
-			JPanel overrideRow = new JPanel(new GridLayout(1, 6, 2, 0));
-			overrideRow.setBackground(ColorScheme.DARK_GRAY_COLOR);
-			overrideRow.setAlignmentX(LEFT_ALIGNMENT);
-			overrideRow.setBorder(BorderFactory.createEmptyBorder(3, 0, 0, 0));
-			overrideRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, 20));
-
-			overrideRow.add(simActionBtn("Auto", p.getMemberId(), DevPartySimulator.SimMemberAction.AUTO,
-				!isWaiting && p.getClaimedBundle() == null, Color.WHITE));
-			overrideRow.add(simActionBtn("L", p.getMemberId(), DevPartySimulator.SimMemberAction.LOCK_LIFE,
-				p.getClaimedBundle() == BundleType.LIFE, BundleType.LIFE.getColor()));
-			overrideRow.add(simActionBtn("C", p.getMemberId(), DevPartySimulator.SimMemberAction.LOCK_CHAOS,
-				p.getClaimedBundle() == BundleType.CHAOS, BundleType.CHAOS.getColor()));
-			overrideRow.add(simActionBtn("P", p.getMemberId(), DevPartySimulator.SimMemberAction.LOCK_POWER,
-				p.getClaimedBundle() == BundleType.POWER, BundleType.POWER.getColor()));
-			overrideRow.add(simActionBtn("Wait", p.getMemberId(), DevPartySimulator.SimMemberAction.WAITING,
-				isWaiting, AMBER));
-
-			JButton editBtn = new JButton("Edit");
-			editBtn.setFont(FontManager.getRunescapeSmallFont());
-			editBtn.setMargin(new Insets(1, 2, 1, 2));
-			editBtn.setFocusPainted(false);
-			editBtn.setBackground(ColorScheme.DARKER_GRAY_COLOR);
-			editBtn.setForeground(Color.WHITE);
-			editBtn.setToolTipText("Edit this player's held supplies and rolled Life/Chaos/Power bundles");
-			editBtn.addActionListener(e -> openTeammateEditor(p, members.size() > 1));
-			overrideRow.add(editBtn);
-
-			box.add(overrideRow);
-			simInspectorContainer.add(box);
-		}
-	}
-
-	private JButton simActionBtn(
-		String text,
-		long memberId,
-		DevPartySimulator.SimMemberAction action,
-		boolean active,
-		Color activeColor
-	)
-	{
-		JButton btn = new JButton(text);
-		btn.setFont(FontManager.getRunescapeSmallFont());
-		btn.setMargin(new Insets(1, 2, 1, 2));
-		btn.setFocusPainted(false);
-		btn.setBackground(active ? activeColor : ColorScheme.DARKER_GRAY_COLOR);
-		btn.setForeground(active ? Color.BLACK : ColorScheme.LIGHT_GRAY_COLOR);
-		btn.addActionListener(e ->
-		{
-			if (onSimMemberAction != null)
-			{
-				onSimMemberAction.accept(memberId, action);
-			}
-		});
-		return btn;
 	}
 
 	private void renderRecommendationCard(
@@ -912,7 +467,7 @@ public class ToaSupplyOptimizerPanel extends PluginPanel
 				editBtn.setMargin(new Insets(1, 5, 1, 5));
 				editBtn.setFocusPainted(false);
 				editBtn.setToolTipText("Edit this teammate's supplies and Spirit rolls");
-				editBtn.addActionListener(e -> openTeammateEditor(p, !lastSimActive || members.size() > 1));
+				editBtn.addActionListener(e -> openTeammateEditor(p, true));
 				actionRow.add(editBtn);
 			}
 			row.add(actionRow);

@@ -19,9 +19,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.SplittableRandom;
 import java.util.concurrent.ThreadLocalRandom;
-import lombok.Getter;
-import lombok.RequiredArgsConstructor;
-import lombok.Value;
 
 /**
  * Developer / offline simulator for testing group recommendations, drop plans,
@@ -43,8 +40,6 @@ public class DevPartySimulator
 		"WardenCarry"
 	};
 
-	@RequiredArgsConstructor
-	@Getter
 	public enum ScenarioPreset
 	{
 		THREE_MAN_425_NSH_CLP("425 3-Man NSH (1S Chaos + 2S Power + Life)"),
@@ -60,6 +55,16 @@ public class DevPartySimulator
 		TWO_MAN_WAITING("300 2-Man Partial Scan (1/2 Waiting)");
 
 		private final String displayName;
+
+		ScenarioPreset(String displayName)
+		{
+			this.displayName = displayName;
+		}
+
+		public String getDisplayName()
+		{
+			return displayName;
+		}
 
 		@Override
 		public String toString()
@@ -77,12 +82,33 @@ public class DevPartySimulator
 		WAITING
 	}
 
-	@Value
-	public static class SimulatedRaid
+	public static final class SimulatedRaid
 	{
-		int spiritPass;
-		RaidInvocations invocations;
-		List<PlayerSupplyState> members;
+		private final int spiritPass;
+		private final RaidInvocations invocations;
+		private final List<PlayerSupplyState> members;
+
+		public SimulatedRaid(int spiritPass, RaidInvocations invocations, List<PlayerSupplyState> members)
+		{
+			this.spiritPass = spiritPass;
+			this.invocations = invocations;
+			this.members = members;
+		}
+
+		public int getSpiritPass()
+		{
+			return spiritPass;
+		}
+
+		public RaidInvocations getInvocations()
+		{
+			return invocations;
+		}
+
+		public List<PlayerSupplyState> getMembers()
+		{
+			return members;
+		}
 	}
 
 	private final Spirit2DistributionModel distributionModel = new Spirit2DistributionModel();

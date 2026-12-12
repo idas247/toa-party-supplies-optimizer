@@ -1,8 +1,6 @@
 package com.toasupplyoptimizer;
 
 import com.google.inject.Provides;
-import com.toasupplyoptimizer.dev.DevPartySimulator;
-import com.toasupplyoptimizer.model.AccountSharingType;
 import com.toasupplyoptimizer.model.BundleType;
 import com.toasupplyoptimizer.model.OptimizerPreferences;
 import com.toasupplyoptimizer.model.PlayerSupplyState;
@@ -35,7 +33,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
 import javax.inject.Inject;
-import javax.inject.Named;
 import javax.swing.SwingUtilities;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
@@ -116,10 +113,6 @@ public class ToaSupplyOptimizerPlugin extends Plugin
 	@Inject
 	private GroundDropOverlay groundDropOverlay;
 
-	@Inject
-	@Named("developerMode")
-	private boolean developerMode;
-
 	private LocalSupplyTracker localSupplyTracker;
 	private HelpfulSpiritTracker spiritTracker;
 	private InvocationTracker invocationTracker;
@@ -127,18 +120,11 @@ public class ToaSupplyOptimizerPlugin extends Plugin
 	private PendingDropTracker pendingDropTracker;
 	private GroundDropTracker groundDropTracker;
 	private GroupSupplySolver solver;
-	private DevPartySimulator devSimulator;
 
 	private ToaSupplyOptimizerPanel panel;
 	private NavigationButton navButton;
 
 	private volatile OptimizerPreferences activePreferences;
-
-	// Offline dev simulation state (strictly local, never sent over PartyService)
-	private volatile boolean simulationActive = false;
-	private volatile int simulatedSpiritPass = 1;
-	private volatile RaidInvocations simulatedInvocations = RaidInvocations.DEFAULT;
-	private volatile List<PlayerSupplyState> simulatedMembers = Collections.emptyList();
 
 	@Getter
 	private volatile OptimizationResult latestResult;
@@ -170,10 +156,6 @@ public class ToaSupplyOptimizerPlugin extends Plugin
 		wasInRaid = false;
 		tickCounter = 0;
 		lastSyncedLocalName = "";
-		simulationActive = false;
-		simulatedSpiritPass = 1;
-		simulatedInvocations = RaidInvocations.DEFAULT;
-		simulatedMembers = Collections.emptyList();
 		resetLatestResult();
 		cachedInRaid = false;
 		cachedInNexus = false;
@@ -192,7 +174,6 @@ public class ToaSupplyOptimizerPlugin extends Plugin
 		pendingDropTracker = new PendingDropTracker();
 		groundDropTracker = new GroundDropTracker();
 		solver = new GroupSupplySolver();
-		devSimulator = new DevPartySimulator();
 		activePreferences = preferencesFromConfig(config);
 
 		wsClient.registerMessage(ToaSupplyInventoryMessage.class);
@@ -202,21 +183,13 @@ public class ToaSupplyOptimizerPlugin extends Plugin
 
 		panel = new ToaSupplyOptimizerPanel(
 			activePreferences,
-			developerMode,
 			this::handlePanelPreferencesChanged,
 			this::handleManualInvocationsOverride,
 			this::handleManualSpiritPassOverride,
 			this::handleToggleMemberShareable,
 			this::handleUpsertTeammate,
 			this::handleRemoveTeammate,
-			this::isMemberEditable,
-			this::handleSimulateCurrentParty,
-			this::handleLoadSimScenario,
-			this::handleBuildRandomSimGroup,
-			this::handleRerollSimBundles,
-			this::handleAdvanceSimToSpirit2,
-			this::handleExitSimMode,
-			this::handleSimMemberAction
+			this::isMemberEditable
 		);
 
 		final BufferedImage icon = ImageUtil.loadImageResource(getClass(), "panel_icon.png");
@@ -264,8 +237,6 @@ public class ToaSupplyOptimizerPlugin extends Plugin
 			solverExecutor = null;
 		}
 		wasInRaid = false;
-		simulationActive = false;
-		simulatedMembers = Collections.emptyList();
 		lastSyncedLocalName = "";
 		wsClient.unregisterMessage(ToaSupplyInventoryMessage.class);
 		wsClient.unregisterMessage(ToaSpiritOfferMessage.class);
@@ -323,32 +294,16 @@ public class ToaSupplyOptimizerPlugin extends Plugin
 
 	public long getLocalMemberId()
 	{
-		if (simulationActive)
-		{
-			List<PlayerSupplyState> simSnap = simulatedMembers;
-			if (simSnap != null && !simSnap.isEmpty())
-			{
-				return simSnap.get(0).getMemberId();
-			}
-		}
 		return partyCoordinator == null ? PartySupplyCoordinator.SOLO_LOCAL_MEMBER_ID : partyCoordinator.getLocalMemberId();
 	}
 
 	public int getActiveSpiritPass()
 	{
-		if (simulationActive && !cachedInRaid)
-		{
-			return simulatedSpiritPass;
-		}
 		return spiritTracker == null ? 1 : spiritTracker.getSpiritPass();
 	}
 
 	public RaidInvocations getActiveInvocations()
 	{
-		if (simulationActive)
-		{
-			return simulatedInvocations;
-		}
 		return invocationTracker == null ? RaidInvocations.DEFAULT : invocationTracker.getInvocations();
 	}
 
@@ -372,7 +327,7 @@ public class ToaSupplyOptimizerPlugin extends Plugin
 	@Subscribe
 	public void onItemSpawned(ItemSpawned event)
 	{
-		if (groundDropTracker.onItemSpawned(event, !simulationActive && spiritTracker.isInNexus()))
+		if (groundDropTracker.onItemSpawned(event, spiritTracker.isInNexus()))
 		{
 			refreshGroundDrops(latestResult);
 		}
@@ -397,13 +352,8 @@ public class ToaSupplyOptimizerPlugin extends Plugin
 		boolean inRaid = cachedInRaid;
 		if (!wasInRaid && inRaid)
 		{
-			// Entering a real ToA raid clears any sticky lobby Spirit pass override and exits dev sim mode
+			// Entering a real ToA raid clears any sticky lobby Spirit pass override
 			spiritTracker.clearManualPassOverride();
-			if (simulationActive)
-			{
-				simulationActive = false;
-				simulatedMembers = Collections.emptyList();
-			}
 			syncLocalInventory(true);
 			recomputeAndRefreshUi();
 		}
@@ -510,7 +460,7 @@ public class ToaSupplyOptimizerPlugin extends Plugin
 		{
 			// Reconcile drop confirmations & pickups strictly on the client thread from the atomic snapshot
 			LocalSupplyTracker.SupplySnapshot snap = localSupplyTracker.getSnapshot();
-			if (!simulationActive && cachedInNexus)
+			if (cachedInNexus)
 			{
 				pendingDropTracker.reconcileLocalSupplies(snap.combined());
 				refreshPendingDrops(latestResult);
@@ -822,12 +772,6 @@ public class ToaSupplyOptimizerPlugin extends Plugin
 
 	private void handleManualInvocationsOverride(RaidInvocations manual)
 	{
-		if (simulationActive)
-		{
-			simulatedInvocations = manual;
-			recomputeAndRefreshUi();
-			return;
-		}
 		invocationTracker.applyManualOverride(manual);
 		partyCoordinator.broadcastInvocations(manual);
 		recomputeAndRefreshUi();
@@ -835,18 +779,6 @@ public class ToaSupplyOptimizerPlugin extends Plugin
 
 	private void handleManualSpiritPassOverride(int pass)
 	{
-		if (simulationActive)
-		{
-			simulatedSpiritPass = pass == 2 ? 2 : 1;
-			List<PlayerSupplyState> updated = new ArrayList<>(simulatedMembers.size());
-			for (PlayerSupplyState p : simulatedMembers)
-			{
-				updated.add(p.getOfferedBundles().isEmpty() ? p : p.toBuilder().spiritPass(simulatedSpiritPass).build());
-			}
-			simulatedMembers = updated;
-			recomputeAndRefreshUi();
-			return;
-		}
 		spiritTracker.setManualSpiritPass(pass);
 		partyCoordinator.syncManualMembersSpiritPass(spiritTracker.getSpiritPass());
 		clientThread.invokeLater(() ->
@@ -865,10 +797,6 @@ public class ToaSupplyOptimizerPlugin extends Plugin
 
 	private boolean isMemberEditable(long memberId)
 	{
-		if (simulationActive)
-		{
-			return true;
-		}
 		return partyCoordinator != null && partyCoordinator.isManualMember(memberId);
 	}
 
@@ -878,187 +806,20 @@ public class ToaSupplyOptimizerPlugin extends Plugin
 		{
 			return;
 		}
-		if (simulationActive)
-		{
-			List<PlayerSupplyState> updated = new ArrayList<>();
-			boolean replaced = false;
-			for (PlayerSupplyState p : simulatedMembers)
-			{
-				if (p.getMemberId() == edited.getMemberId())
-				{
-					updated.add(edited);
-					replaced = true;
-				}
-				else
-				{
-					updated.add(p);
-				}
-			}
-			if (!replaced)
-			{
-				long newId = -200L - simulatedMembers.size() - System.currentTimeMillis() % 10000L;
-				updated.add(edited.toBuilder().memberId(newId).build());
-			}
-			simulatedMembers = updated;
-			recomputeAndRefreshUi();
-			return;
-		}
-
-		// Live / solo mode: add or edit a manual teammate (e.g., teammate without plugin)
+		// Add or edit a manual teammate (e.g., teammate without plugin)
 		partyCoordinator.upsertManualMember(edited);
 		recomputeAndRefreshUi();
 	}
 
 	private void handleRemoveTeammate(long memberId)
 	{
-		if (simulationActive)
-		{
-			List<PlayerSupplyState> updated = new ArrayList<>();
-			for (PlayerSupplyState p : simulatedMembers)
-			{
-				if (p.getMemberId() != memberId)
-				{
-					updated.add(p);
-				}
-			}
-			simulatedMembers = updated;
-			recomputeAndRefreshUi();
-			return;
-		}
 		partyCoordinator.removeManualMember(memberId);
 		recomputeAndRefreshUi();
 	}
 
 	private void handleToggleMemberShareable(long memberId)
 	{
-		if (simulationActive)
-		{
-			List<PlayerSupplyState> updated = new ArrayList<>(simulatedMembers.size());
-			for (PlayerSupplyState p : simulatedMembers)
-			{
-				if (p.getMemberId() == memberId)
-				{
-					AccountSharingType nextType = p.getEffectiveAccountType().next();
-					updated.add(p.toBuilder()
-						.accountSharingType(nextType)
-						.build());
-				}
-				else
-				{
-					updated.add(p);
-				}
-			}
-			simulatedMembers = updated;
-			recomputeAndRefreshUi();
-			return;
-		}
 		partyCoordinator.cycleMemberAccountType(memberId);
-		recomputeAndRefreshUi();
-	}
-
-	private void handleSimulateCurrentParty()
-	{
-		if (!developerMode || cachedInRaid)
-		{
-			return;
-		}
-		RaidInvocations invocs = invocationTracker.getInvocations();
-		List<PlayerSupplyState> liveParty = partyCoordinator.getOrderedMembers();
-		DevPartySimulator.SimulatedRaid sim = devSimulator.buildFromCurrentParty(liveParty, invocs);
-		simulationActive = true;
-		simulatedSpiritPass = sim.getSpiritPass();
-		simulatedInvocations = sim.getInvocations();
-		simulatedMembers = new ArrayList<>(sim.getMembers());
-		recomputeAndRefreshUi();
-	}
-
-	private void handleLoadSimScenario(DevPartySimulator.ScenarioPreset preset)
-	{
-		if (!developerMode)
-		{
-			return;
-		}
-		DevPartySimulator.SimulatedRaid sim = devSimulator.buildScenario(preset);
-		simulationActive = true;
-		simulatedSpiritPass = sim.getSpiritPass();
-		simulatedInvocations = sim.getInvocations();
-		simulatedMembers = new ArrayList<>(sim.getMembers());
-		recomputeAndRefreshUi();
-	}
-
-	private void handleBuildRandomSimGroup(int playerCount)
-	{
-		if (!developerMode)
-		{
-			return;
-		}
-		RaidInvocations invocs = simulationActive ? simulatedInvocations : invocationTracker.getInvocations();
-		int pass = simulationActive ? simulatedSpiritPass : 1;
-		DevPartySimulator.SimulatedRaid sim = devSimulator.buildRandomGroup(playerCount, pass, invocs);
-		simulationActive = true;
-		simulatedSpiritPass = sim.getSpiritPass();
-		simulatedInvocations = sim.getInvocations();
-		simulatedMembers = new ArrayList<>(sim.getMembers());
-		recomputeAndRefreshUi();
-	}
-
-	private void handleRerollSimBundles()
-	{
-		if (!simulationActive || simulatedMembers.isEmpty())
-		{
-			handleSimulateCurrentParty();
-			return;
-		}
-		DevPartySimulator.SimulatedRaid sim = devSimulator.rerollBundles(
-			simulatedMembers,
-			simulatedSpiritPass,
-			simulatedInvocations
-		);
-		simulatedMembers = new ArrayList<>(sim.getMembers());
-		recomputeAndRefreshUi();
-	}
-
-	private void handleAdvanceSimToSpirit2()
-	{
-		if (!simulationActive || simulatedMembers.isEmpty())
-		{
-			return;
-		}
-		OptimizationResult cur = latestResult;
-		Map<Long, BundleType> picks = (cur != null && !cur.isEmpty())
-			? cur.getBestPlan().getPicksByMemberId()
-			: Collections.emptyMap();
-		DevPartySimulator.SimulatedRaid next = devSimulator.advanceToSpirit2(
-			simulatedMembers,
-			picks,
-			simulatedInvocations,
-			activePreferences
-		);
-		simulatedSpiritPass = next.getSpiritPass();
-		simulatedMembers = new ArrayList<>(next.getMembers());
-		recomputeAndRefreshUi();
-	}
-
-	private void handleSimMemberAction(long memberId, DevPartySimulator.SimMemberAction action)
-	{
-		if (!simulationActive)
-		{
-			return;
-		}
-		simulatedMembers = devSimulator.applyMemberAction(
-			simulatedMembers,
-			memberId,
-			action,
-			simulatedSpiritPass,
-			simulatedInvocations
-		);
-		recomputeAndRefreshUi();
-	}
-
-	private void handleExitSimMode()
-	{
-		simulationActive = false;
-		simulatedMembers = new ArrayList<>();
 		recomputeAndRefreshUi();
 	}
 
@@ -1146,19 +907,16 @@ public class ToaSupplyOptimizerPlugin extends Plugin
 		}
 		final boolean inRaid = cachedInRaid;
 		final int worldId = cachedWorldId;
-		final boolean isSim = developerMode && simulationActive && !inRaid;
-		final int pass = isSim ? simulatedSpiritPass : spiritTracker.getSpiritPass();
-		final RaidInvocations invocs = isSim ? simulatedInvocations : invocationTracker.getInvocations();
+		final int pass = spiritTracker.getSpiritPass();
+		final RaidInvocations invocs = invocationTracker.getInvocations();
 		final OptimizerPreferences prefs = activePreferences;
-		final List<PlayerSupplyState> uiMembers = isSim
-			? new ArrayList<>(simulatedMembers)
-			: partyCoordinator.getOrderedMembers(inRaid, worldId, pass);
-		final boolean inParty = !isSim && partyCoordinator.isInParty();
+		final List<PlayerSupplyState> uiMembers = partyCoordinator.getOrderedMembers(inRaid, worldId, pass);
+		final boolean inParty = partyCoordinator.isInParty();
 
 		final long localMemberId = getLocalMemberId();
 		final String localName = cachedLocalPlayerName;
 		final LocalSupplyTracker.SupplySnapshot supplySnap = localSupplyTracker.getSnapshot();
-		final boolean inNexus = !isSim && cachedInNexus;
+		final boolean inNexus = cachedInNexus;
 
 		// Credit in-flight Nexus floor supplies to their assigned recipient before solving
 		// so a second donor is not asked to drop a duplicate while the first donor's drop sits on the floor.
@@ -1223,7 +981,7 @@ public class ToaSupplyOptimizerPlugin extends Plugin
 			{
 				if (running && solveGeneration.get() == gen)
 				{
-					panel.updateState(inParty, inRaid, isSim, pass, invocs, uiMembers, solved);
+					panel.updateState(inParty, pass, invocs, uiMembers, solved);
 				}
 			});
 		});
@@ -1239,7 +997,7 @@ public class ToaSupplyOptimizerPlugin extends Plugin
 			getLocalMemberId(),
 			cachedLocalPlayerName,
 			(solved == null || solved.isEmpty()) ? Collections.emptyList() : solved.getBestPlan().getDropPlan(),
-			!simulationActive && cachedInNexus
+			cachedInNexus
 		);
 	}
 
@@ -1256,7 +1014,7 @@ public class ToaSupplyOptimizerPlugin extends Plugin
 			(solved == null || solved.isEmpty()) ? Collections.emptyList() : solved.getBestPlan().getDropPlan(),
 			snap.getInventory(),
 			snap.getPouch(),
-			!simulationActive && cachedInNexus,
+			cachedInNexus,
 			groundDropTracker == null ? Collections.emptySet() : groundDropTracker.getActiveSupplyTypes(),
 			false
 		);
