@@ -29,9 +29,10 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.inject.Inject;
 import javax.swing.SwingUtilities;
 import lombok.Getter;
@@ -87,6 +88,9 @@ public class ToaSupplyOptimizerPlugin extends Plugin
 	private ClientThread clientThread;
 
 	@Inject
+	private ScheduledExecutorService executor;
+
+	@Inject
 	private ToaSupplyOptimizerConfig config;
 
 	@Inject
@@ -130,8 +134,9 @@ public class ToaSupplyOptimizerPlugin extends Plugin
 	private volatile OptimizationResult latestResult;
 
 	private final AtomicLong solveGeneration = new AtomicLong(0L);
+	private final AtomicReference<Runnable> pendingSolveTask = new AtomicReference<>();
+	private final AtomicBoolean solveWorkerActive = new AtomicBoolean(false);
 	private final Object resultLock = new Object();
-	private ExecutorService solverExecutor;
 	private boolean wasInRaid = false;
 	private int tickCounter = 0;
 	private String lastSyncedLocalName = "";
@@ -156,17 +161,12 @@ public class ToaSupplyOptimizerPlugin extends Plugin
 		wasInRaid = false;
 		tickCounter = 0;
 		lastSyncedLocalName = "";
+		pendingSolveTask.set(null);
 		resetLatestResult();
 		cachedInRaid = false;
 		cachedInNexus = false;
 		cachedWorldId = 0;
 		cachedLocalPlayerName = "You";
-		solverExecutor = Executors.newSingleThreadExecutor(r ->
-		{
-			Thread t = new Thread(r, "toa-supply-optimizer-solver");
-			t.setDaemon(true);
-			return t;
-		});
 		localSupplyTracker = new LocalSupplyTracker(client);
 		spiritTracker = new HelpfulSpiritTracker(client);
 		invocationTracker = new InvocationTracker(client);
@@ -230,12 +230,8 @@ public class ToaSupplyOptimizerPlugin extends Plugin
 	protected void shutDown()
 	{
 		running = false;
+		pendingSolveTask.set(null);
 		resetLatestResult();
-		if (solverExecutor != null)
-		{
-			solverExecutor.shutdownNow();
-			solverExecutor = null;
-		}
 		wasInRaid = false;
 		lastSyncedLocalName = "";
 		wsClient.unregisterMessage(ToaSupplyInventoryMessage.class);
@@ -900,8 +896,7 @@ public class ToaSupplyOptimizerPlugin extends Plugin
 
 	private void recomputeAndRefreshUi()
 	{
-		ExecutorService exec = solverExecutor;
-		if (!running || exec == null || exec.isShutdown())
+		if (!running || executor == null)
 		{
 			return;
 		}
@@ -941,7 +936,7 @@ public class ToaSupplyOptimizerPlugin extends Plugin
 		}
 
 		final long gen = solveGeneration.incrementAndGet();
-		exec.execute(() ->
+		pendingSolveTask.set(() ->
 		{
 			if (!running || solveGeneration.get() != gen)
 			{
@@ -984,6 +979,34 @@ public class ToaSupplyOptimizerPlugin extends Plugin
 					panel.updateState(inParty, pass, invocs, uiMembers, solved);
 				}
 			});
+		});
+		scheduleNextSolve();
+	}
+
+	private void scheduleNextSolve()
+	{
+		if (!running || executor == null || !solveWorkerActive.compareAndSet(false, true))
+		{
+			return;
+		}
+		executor.execute(() ->
+		{
+			try
+			{
+				Runnable task;
+				while (running && (task = pendingSolveTask.getAndSet(null)) != null)
+				{
+					task.run();
+				}
+			}
+			finally
+			{
+				solveWorkerActive.set(false);
+				if (running && pendingSolveTask.get() != null)
+				{
+					scheduleNextSolve();
+				}
+			}
 		});
 	}
 
