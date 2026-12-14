@@ -22,6 +22,7 @@ import com.toapartysuppliesoptimizer.tracker.LocalSupplyTracker;
 import com.toapartysuppliesoptimizer.tracker.PendingDropTracker;
 import com.toapartysuppliesoptimizer.ui.GroundDropOverlay;
 import com.toapartysuppliesoptimizer.ui.HelpfulSpiritOverlay;
+import com.toapartysuppliesoptimizer.ui.InlineMemberEditorPanel;
 import com.toapartysuppliesoptimizer.ui.InventorySupplyOverlay;
 import com.toapartysuppliesoptimizer.ui.SupplyPouchOverlay;
 import com.toapartysuppliesoptimizer.ui.ToaPartySuppliesOptimizerPanel;
@@ -231,7 +232,10 @@ public class ToaPartySuppliesOptimizerPlugin extends Plugin
 			this::handleToggleMemberShareable,
 			this::handleUpsertTeammate,
 			this::handleRemoveTeammate,
-			this::isMemberEditable
+			this::isMemberEditable,
+			this::getLocalMemberId,
+			this::handleApplyManualOverride,
+			this::handleQuickLockBundle
 		);
 
 		final BufferedImage icon = ImageUtil.loadImageResource(getClass(), "panel_icon.png");
@@ -707,7 +711,8 @@ public class ToaPartySuppliesOptimizerPlugin extends Plugin
 		resetLastBroadcastMeta();
 		partyCoordinator.handlePartyChanged();
 		partyCoordinator.syncAllFromPartyMembers();
-		partyCoordinator.broadcastSyncRequest();
+		// Note: do NOT send UserSync / ToaSyncRequestMessage here — the WebSocket is not open yet,
+		// and RuneLite's PartyService automatically sends UserSync when our own UserJoin arrives.
 		clientThread.invokeLater(() ->
 		{
 			if (!running)
@@ -715,15 +720,7 @@ public class ToaPartySuppliesOptimizerPlugin extends Plugin
 				return;
 			}
 			localSupplyTracker.refreshAll();
-			syncLocalInventory(true);
-			if (spiritTracker.hasAllThreeOffers())
-			{
-				syncLocalSpiritOffer(true);
-			}
-			if (invocationTracker.hasKnownInvocations())
-			{
-				partyCoordinator.broadcastInvocations(invocationTracker.getInvocations());
-			}
+			syncLocalInventory(false);
 			recomputeAndRefreshUi();
 		});
 	}
@@ -751,7 +748,14 @@ public class ToaPartySuppliesOptimizerPlugin extends Plugin
 	public void onUserJoin(UserJoin event)
 	{
 		partyCoordinator.handleMemberJoined(event.getMemberId());
-		// Re-broadcast local state so newly joined teammates immediately see our supplies & offers
+		boolean isSelfJoin = event.getMemberId() == partyCoordinator.getLocalMemberId();
+		if (isSelfJoin)
+		{
+			// WebSocket is now open and registered in the party: ask plugin teammates for ToA pouch/spirit/invo state
+			// (PartyService itself already sends UserSync for PartyDataService).
+			partyCoordinator.broadcastSyncRequest(false);
+		}
+		// Re-broadcast local ToA state so teammates see our pouch, account type, offers, and invocations
 		clientThread.invokeLater(() ->
 		{
 			if (!running)
@@ -895,6 +899,34 @@ public class ToaPartySuppliesOptimizerPlugin extends Plugin
 	private void handleToggleMemberShareable(long memberId)
 	{
 		partyCoordinator.cycleMemberAccountType(memberId);
+		recomputeAndRefreshUi();
+	}
+
+	private void handleApplyManualOverride(InlineMemberEditorPanel.OverrideSubmission submission)
+	{
+		if (submission == null || partyCoordinator == null)
+		{
+			return;
+		}
+		partyCoordinator.applyManualOverride(
+			submission.getMemberId(),
+			submission.getPouchSupplies(),
+			submission.isUpdatePouch(),
+			submission.getSpiritPass(),
+			submission.getOfferedBundles(),
+			submission.getClaimedBundle(),
+			submission.isMarkScanned()
+		);
+		recomputeAndRefreshUi();
+	}
+
+	private void handleQuickLockBundle(long memberId, BundleType claimedBundle)
+	{
+		if (partyCoordinator == null)
+		{
+			return;
+		}
+		partyCoordinator.setQuickLockBundle(memberId, getActiveSpiritPass(), claimedBundle);
 		recomputeAndRefreshUi();
 	}
 

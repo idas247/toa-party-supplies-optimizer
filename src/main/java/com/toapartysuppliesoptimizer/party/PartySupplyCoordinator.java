@@ -9,6 +9,7 @@ import com.toapartysuppliesoptimizer.tracker.SupplyItemMapper;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -205,10 +206,18 @@ public class PartySupplyCoordinator
 
 	public void broadcastSyncRequest()
 	{
+		broadcastSyncRequest(true);
+	}
+
+	public void broadcastSyncRequest(boolean includePartyDataUserSync)
+	{
 		if (isInParty())
 		{
 			partyService.send(new ToaSyncRequestMessage());
-			partyService.send(new UserSync());
+			if (includePartyDataUserSync)
+			{
+				partyService.send(new UserSync());
+			}
 		}
 	}
 
@@ -264,7 +273,7 @@ public class PartySupplyCoordinator
 			return false;
 		}
 		String trimmedName = rawName == null ? "" : rawName.trim();
-		boolean hasName = !trimmedName.isEmpty() && !"You".equals(trimmedName);
+		boolean hasName = !isPlaceholderName(trimmedName);
 		boolean hasInv = inv != null;
 		boolean hasWorn = worn != null;
 		if (!hasName && !hasInv && !hasWorn)
@@ -428,6 +437,24 @@ public class PartySupplyCoordinator
 
 	public void handleMemberJoined(long memberId)
 	{
+		if (partyService != null && memberId != getLocalMemberId())
+		{
+			PartyMember pm = partyService.getMemberById(memberId);
+			if (pm != null)
+			{
+				boolean hasRealData = pm.isLoggedIn()
+					|| !isPlaceholderName(pm.getDisplayName())
+					|| pm.getInv() != null
+					|| pm.getWorn() != null;
+				if (!hasRealData)
+				{
+					// Skip disconnected/logged-out "<unknown>" ghost members until real PartyData arrives
+					return;
+				}
+				handlePartyMemberData(pm);
+				return;
+			}
+		}
 		String name = resolveMemberName(memberId, null);
 		members.putIfAbsent(memberId, PlayerSupplyState.builder()
 			.memberId(memberId)
@@ -439,10 +466,6 @@ public class PartySupplyCoordinator
 			.worldId(0)
 			.lastUpdatedMs(System.currentTimeMillis())
 			.build());
-		if (partyService != null)
-		{
-			handlePartyMemberData(partyService.getMemberById(memberId));
-		}
 	}
 
 	public void handleMemberLeft(long memberId)
@@ -525,8 +548,22 @@ public class PartySupplyCoordinator
 			return;
 		}
 		long id = member.getMemberId() <= -1000L ? member.getMemberId() : allocateManualMemberId();
+		SupplyVector inv = member.getInventorySupplies();
+		SupplyVector pouch = member.getPouchSupplies();
+		SupplyVector combined = member.getCurrentSupplies();
+		if (inv.isEmpty() && pouch.isEmpty() && !combined.isEmpty())
+		{
+			inv = combined;
+		}
+		else if (!inv.isEmpty() || !pouch.isEmpty())
+		{
+			combined = inv.add(pouch);
+		}
 		manualMembers.put(id, member.toBuilder()
 			.memberId(id)
+			.inventorySupplies(inv)
+			.pouchSupplies(pouch)
+			.currentSupplies(combined)
 			.lastUpdatedMs(System.currentTimeMillis())
 			.build());
 	}
@@ -535,6 +572,80 @@ public class PartySupplyCoordinator
 	{
 		manualMembers.remove(memberId);
 		manualAccountTypeOverrides.remove(memberId);
+	}
+
+	/**
+	 * Applies manual Pouch supplies and/or Helpful Spirit offers & bundle lock to any member
+	 * (live Hub Party member, local player for dry-run planning, or manual teammate) while
+	 * preserving live {@code PartyDataService} inventory supplies and Sun Keris detection.
+	 */
+	public void applyManualOverride(
+		long memberId,
+		SupplyVector pouchSupplies,
+		boolean updatePouch,
+		int spiritPass,
+		Map<BundleType, SupplyVector> offeredBundles,
+		BundleType claimedBundle,
+		boolean markScanned
+	)
+	{
+		SupplyVector safePouch = pouchSupplies == null ? SupplyVector.EMPTY : pouchSupplies;
+		Map<Long, PlayerSupplyState> targetMap = manualMembers.containsKey(memberId) ? manualMembers : members;
+
+		targetMap.computeIfPresent(memberId, (id, existing) ->
+		{
+			SupplyVector inv = existing.getInventorySupplies();
+			SupplyVector nextPouch = updatePouch ? safePouch : existing.getPouchSupplies();
+			// For legacy/manual entries where held items were stored only in currentSupplies, preserve them
+			if (inv.isEmpty() && existing.getPouchSupplies().isEmpty() && !existing.getCurrentSupplies().isEmpty())
+			{
+				inv = existing.getCurrentSupplies();
+			}
+			SupplyVector combined = inv.add(nextPouch);
+
+			PlayerSupplyState.PlayerSupplyStateBuilder b = existing.toBuilder()
+				.inventorySupplies(inv)
+				.pouchSupplies(nextPouch)
+				.currentSupplies(combined)
+				.inventorySynced(existing.isInventorySynced() || !combined.isEmpty())
+				.lastUpdatedMs(System.currentTimeMillis());
+
+			if (markScanned && offeredBundles != null && !offeredBundles.isEmpty())
+			{
+				b.spiritPass(spiritPass)
+					.offeredBundles(offeredBundles)
+					.claimedBundle(claimedBundle)
+					.claimedAlreadyInSupplies(false);
+			}
+			else if (!markScanned)
+			{
+				b.spiritPass(0)
+					.offeredBundles(Collections.emptyMap())
+					.claimedBundle(null)
+					.claimedAlreadyInSupplies(false);
+			}
+			return b.build();
+		});
+	}
+
+	/**
+	 * Quickly locks or unlocks a member's bundle pick for the current Spirit pass without altering their offers.
+	 */
+	public void setQuickLockBundle(long memberId, int spiritPass, BundleType claimedBundle)
+	{
+		Map<Long, PlayerSupplyState> targetMap = manualMembers.containsKey(memberId) ? manualMembers : members;
+		targetMap.computeIfPresent(memberId, (id, existing) ->
+		{
+			if (!existing.hasScannedSpirit(spiritPass))
+			{
+				return existing;
+			}
+			return existing.toBuilder()
+				.claimedBundle(claimedBundle)
+				.claimedAlreadyInSupplies(false)
+				.lastUpdatedMs(System.currentTimeMillis())
+				.build();
+		});
 	}
 
 	public void syncManualMembersSpiritPass(int spiritPass)
@@ -591,16 +702,23 @@ public class PartySupplyCoordinator
 		Set<String> activeRaidPlayerNames
 	)
 	{
-		// Ensure all active RuneLite party members appear in the table and stay hydrated from PartyMember
+		long localId = getLocalMemberId();
+		// Ensure all active RuneLite party members appear in the table, stay hydrated, and prune departed IDs
 		if (isInParty() && partyService.getMembers() != null)
 		{
-			for (PartyMember m : partyService.getMembers())
+			List<PartyMember> livePartyMembers = partyService.getMembers();
+			Set<Long> liveIds = new HashSet<>(livePartyMembers.size());
+			for (PartyMember m : livePartyMembers)
 			{
+				liveIds.add(m.getMemberId());
 				handleMemberJoined(m.getMemberId());
+			}
+			if (!liveIds.isEmpty())
+			{
+				members.keySet().removeIf(id -> id != localId && !liveIds.contains(id));
 			}
 		}
 
-		long localId = getLocalMemberId();
 		boolean hasRaidRoster = activeRaidPlayerNames != null && !activeRaidPlayerNames.isEmpty();
 		List<PlayerSupplyState> list = new ArrayList<>();
 		for (PlayerSupplyState p : members.values())
@@ -651,18 +769,31 @@ public class PartySupplyCoordinator
 		return Text.standardize(Text.toJagexName(name));
 	}
 
+	public static boolean isPlaceholderName(String name)
+	{
+		if (name == null)
+		{
+			return true;
+		}
+		String s = name.trim();
+		return s.isEmpty()
+			|| "You".equals(s)
+			|| "<unknown>".equalsIgnoreCase(s)
+			|| s.startsWith("Player ");
+	}
+
 	private String resolveMemberName(long memberId, String fallbackName)
 	{
-		if (fallbackName != null && !fallbackName.isEmpty() && !"You".equals(fallbackName))
+		if (!isPlaceholderName(fallbackName))
 		{
-			return fallbackName;
+			return fallbackName.trim();
 		}
 		if (partyService != null)
 		{
 			PartyMember m = partyService.getMemberById(memberId);
-			if (m != null && m.getDisplayName() != null && !m.getDisplayName().isEmpty())
+			if (m != null && !isPlaceholderName(m.getDisplayName()))
 			{
-				return m.getDisplayName();
+				return m.getDisplayName().trim();
 			}
 		}
 		return "Player " + Math.abs(memberId % 1000);

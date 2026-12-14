@@ -8,18 +8,25 @@ import com.toapartysuppliesoptimizer.model.RaidInvocations;
 import com.toapartysuppliesoptimizer.model.SupplyInvocation;
 import com.toapartysuppliesoptimizer.solver.DropPlanGenerator;
 import com.toapartysuppliesoptimizer.solver.OptimizationResult;
+import java.awt.BorderLayout;
 import java.awt.Color;
+import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
+import java.awt.GridLayout;
 import java.awt.Insets;
+import java.awt.KeyboardFocusManager;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 import java.util.function.LongConsumer;
 import java.util.function.LongPredicate;
+import java.util.function.LongSupplier;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
@@ -31,7 +38,9 @@ import javax.swing.JPanel;
 import javax.swing.JScrollBar;
 import javax.swing.JScrollPane;
 import javax.swing.JSpinner;
+import javax.swing.JTextField;
 import javax.swing.SpinnerNumberModel;
+import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
 import net.runelite.client.ui.ColorScheme;
 import net.runelite.client.ui.FontManager;
@@ -39,8 +48,8 @@ import net.runelite.client.ui.PluginPanel;
 
 /**
  * Main RuneLite side panel for ToA Party Supplies Optimizer:
- * displays active invocations, group pick recommendations (Life = Green, Chaos = Orange, Power = Cyan),
- * Spirit #1 target-hit chance, minimal drop/sharing plan, party supplies, and clean strategy presets.
+ * collapsible raid/strategy summaries keep Group Recommendation and Party Supplies front-and-center,
+ * with inline decimal-friendly Spirit roll & Pouch editors on every party member card.
  */
 public class ToaPartySuppliesOptimizerPanel extends PluginPanel
 {
@@ -52,13 +61,25 @@ public class ToaPartySuppliesOptimizerPanel extends PluginPanel
 	private final Consumer<PlayerSupplyState> onUpsertTeammate;
 	private final LongConsumer onRemoveTeammate;
 	private final LongPredicate isEditableMember;
+	private final LongSupplier localMemberIdSupplier;
+	private final Consumer<InlineMemberEditorPanel.OverrideSubmission> onApplyManualOverride;
+	private final BiConsumer<Long, BundleType> onQuickLockBundle;
 
 	private boolean updatingInvocationsUi = false;
 	private int lastSpiritPass = 1;
+	private boolean invocationsExpanded = false;
+	private boolean strategyExpanded = false;
+
+	// Inline editor state preserved across live PartyData ticks so typing is never interrupted
+	private Long expandedMemberId = null;
+	private InlineMemberEditorPanel activeInlineEditor = null;
+	private List<PlayerSupplyState> lastMembers = Collections.emptyList();
 
 	// Context controls
 	private final JButton spirit1Btn;
 	private final JButton spirit2Btn;
+	private final JButton invocationsToggleBtn;
+	private final JPanel invocationsBody;
 	private final JSpinner raidLevelSpinner;
 	private final JLabel partyStatusLabel;
 	private final JComboBox<SupplyInvocation> supplyInvocationCombo;
@@ -69,9 +90,11 @@ public class ToaPartySuppliesOptimizerPanel extends PluginPanel
 	// Dynamic sections
 	private final JPanel recommendationCard;
 	private final JPanel partyListCard;
+	private final JButton strategyToggleBtn;
 	private final PreferenceControlsPanel preferenceControlsPanel;
 
 	private RaidInvocations lastInvocations = RaidInvocations.DEFAULT;
+	private OptimizerPreferences lastPreferences;
 
 	public ToaPartySuppliesOptimizerPanel(
 		OptimizerPreferences initialPrefs,
@@ -81,7 +104,10 @@ public class ToaPartySuppliesOptimizerPanel extends PluginPanel
 		LongConsumer onToggleShareable,
 		Consumer<PlayerSupplyState> onUpsertTeammate,
 		LongConsumer onRemoveTeammate,
-		LongPredicate isEditableMember
+		LongPredicate isEditableMember,
+		LongSupplier localMemberIdSupplier,
+		Consumer<InlineMemberEditorPanel.OverrideSubmission> onApplyManualOverride,
+		BiConsumer<Long, BundleType> onQuickLockBundle
 	)
 	{
 		super(true);
@@ -91,6 +117,12 @@ public class ToaPartySuppliesOptimizerPanel extends PluginPanel
 		this.onUpsertTeammate = onUpsertTeammate;
 		this.onRemoveTeammate = onRemoveTeammate;
 		this.isEditableMember = isEditableMember;
+		this.localMemberIdSupplier = localMemberIdSupplier;
+		this.onApplyManualOverride = onApplyManualOverride;
+		this.onQuickLockBundle = onQuickLockBundle;
+		this.lastPreferences = initialPrefs == null
+			? OptimizerPreferences.forPreset(OptimizerPreferences.Preset.BALANCED)
+			: initialPrefs;
 
 		setLayout(new BoxLayout(this, BoxLayout.Y_AXIS));
 		setBackground(ColorScheme.DARK_GRAY_COLOR);
@@ -108,14 +140,15 @@ public class ToaPartySuppliesOptimizerPanel extends PluginPanel
 		partyStatusLabel.setForeground(ColorScheme.LIGHT_GRAY_COLOR);
 		partyStatusLabel.setAlignmentX(LEFT_ALIGNMENT);
 		add(partyStatusLabel);
-		add(Box.createRigidArea(new Dimension(0, 8)));
+		add(Box.createRigidArea(new Dimension(0, 6)));
 
-		// Context / Invocations Card
-		JPanel contextCard = createCard("Raid & Invocations");
+		// Compact Spirit Pass + Collapsible Raid & Invocations Card
+		JPanel contextCard = createEmptyCard();
 
-		JPanel passRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 2));
+		JPanel passRow = new JPanel(new GridLayout(1, 2, 4, 0));
 		passRow.setBackground(ColorScheme.DARKER_GRAY_COLOR);
 		passRow.setAlignmentX(LEFT_ALIGNMENT);
+		passRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, 24));
 
 		spirit1Btn = new JButton("Spirit #1");
 		spirit2Btn = new JButton("Spirit #2");
@@ -127,6 +160,24 @@ public class ToaPartySuppliesOptimizerPanel extends PluginPanel
 		passRow.add(spirit1Btn);
 		passRow.add(spirit2Btn);
 		contextCard.add(passRow);
+		contextCard.add(Box.createRigidArea(new Dimension(0, 4)));
+
+		invocationsToggleBtn = createCollapsibleHeaderButton();
+		contextCard.add(invocationsToggleBtn);
+
+		invocationsBody = new JPanel();
+		invocationsBody.setLayout(new BoxLayout(invocationsBody, BoxLayout.Y_AXIS));
+		invocationsBody.setBackground(ColorScheme.DARKER_GRAY_COLOR);
+		invocationsBody.setAlignmentX(LEFT_ALIGNMENT);
+		invocationsBody.setBorder(BorderFactory.createEmptyBorder(4, 0, 0, 0));
+		invocationsToggleBtn.addActionListener(e ->
+		{
+			invocationsExpanded = !invocationsExpanded;
+			invocationsBody.setVisible(invocationsExpanded);
+			updateInvocationsToggleLabel();
+			revalidate();
+			repaint();
+		});
 
 		JPanel rlRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 2));
 		rlRow.setBackground(ColorScheme.DARKER_GRAY_COLOR);
@@ -143,15 +194,15 @@ public class ToaPartySuppliesOptimizerPanel extends PluginPanel
 
 		rlRow.add(rlLbl);
 		rlRow.add(raidLevelSpinner);
-		contextCard.add(rlRow);
+		invocationsBody.add(rlRow);
 
 		supplyInvocationCombo = new JComboBox<>(SupplyInvocation.values());
 		supplyInvocationCombo.setFont(FontManager.getRunescapeSmallFont());
 		supplyInvocationCombo.setAlignmentX(LEFT_ALIGNMENT);
 		supplyInvocationCombo.setMaximumSize(new Dimension(Integer.MAX_VALUE, 24));
 		supplyInvocationCombo.addActionListener(e -> emitInvocationOverride());
-		contextCard.add(Box.createRigidArea(new Dimension(0, 4)));
-		contextCard.add(supplyInvocationCombo);
+		invocationsBody.add(Box.createRigidArea(new Dimension(0, 4)));
+		invocationsBody.add(supplyInvocationCombo);
 
 		JPanel flagsPanel = new JPanel(new GridBagLayout());
 		flagsPanel.setBackground(ColorScheme.DARKER_GRAY_COLOR);
@@ -173,30 +224,64 @@ public class ToaPartySuppliesOptimizerPanel extends PluginPanel
 		gbc.gridy = 1;
 		gbc.gridwidth = 2;
 		flagsPanel.add(overlyDrainingCheck, gbc);
-		contextCard.add(flagsPanel);
+		invocationsBody.add(flagsPanel);
+
+		invocationsBody.setVisible(invocationsExpanded);
+		contextCard.add(invocationsBody);
+		updateInvocationsToggleLabel();
 
 		add(contextCard);
-		add(Box.createRigidArea(new Dimension(0, 8)));
+		add(Box.createRigidArea(new Dimension(0, 6)));
 
 		// Group Recommendation Card
 		recommendationCard = createCard("Group Recommendation");
 		add(recommendationCard);
-		add(Box.createRigidArea(new Dimension(0, 8)));
+		add(Box.createRigidArea(new Dimension(0, 6)));
 
-		// Party Supplies & Readiness Card
-		partyListCard = createCard("Party Supplies & Scans");
+		// Party Supplies & Inline Spirit Rolls Card
+		partyListCard = createCard("Party Supplies & Rolls");
 		add(partyListCard);
-		add(Box.createRigidArea(new Dimension(0, 8)));
+		add(Box.createRigidArea(new Dimension(0, 6)));
 
-		// Clean Strategy Preferences Card (no raw weighting sliders)
-		preferenceControlsPanel = new PreferenceControlsPanel(initialPrefs, onPreferencesChanged);
+		// Collapsible Strategy Preferences Card
+		JPanel strategyCard = createEmptyCard();
+		strategyToggleBtn = createCollapsibleHeaderButton();
+		strategyCard.add(strategyToggleBtn);
+
+		preferenceControlsPanel = new PreferenceControlsPanel(initialPrefs, prefs ->
+		{
+			lastPreferences = prefs;
+			updateStrategyToggleLabel();
+			if (onPreferencesChanged != null)
+			{
+				onPreferencesChanged.accept(prefs);
+			}
+		});
+		strategyToggleBtn.addActionListener(e ->
+		{
+			strategyExpanded = !strategyExpanded;
+			preferenceControlsPanel.setVisible(strategyExpanded);
+			updateStrategyToggleLabel();
+			revalidate();
+			repaint();
+		});
 		preferenceControlsPanel.setAlignmentX(LEFT_ALIGNMENT);
-		add(preferenceControlsPanel);
+		preferenceControlsPanel.setBorder(BorderFactory.createEmptyBorder(6, 0, 0, 0));
+		preferenceControlsPanel.setVisible(strategyExpanded);
+		strategyCard.add(preferenceControlsPanel);
+		updateStrategyToggleLabel();
+
+		add(strategyCard);
 	}
 
 	public void syncPreferences(OptimizerPreferences prefs)
 	{
-		preferenceControlsPanel.applyPreferencesToControls(prefs);
+		if (prefs != null)
+		{
+			lastPreferences = prefs;
+			preferenceControlsPanel.applyPreferencesToControls(prefs);
+			updateStrategyToggleLabel();
+		}
 	}
 
 	public void updateState(
@@ -212,12 +297,26 @@ public class ToaPartySuppliesOptimizerPanel extends PluginPanel
 			? enclosingScroll.getVerticalScrollBar().getValue()
 			: -1;
 
+		// Preserve keyboard focus & caret when user is actively typing inside an inline editor
+		Component focusOwner = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
+		final Component savedFocusInEditor = (activeInlineEditor != null && focusOwner != null
+			&& SwingUtilities.isDescendingFrom(focusOwner, activeInlineEditor))
+			? focusOwner
+			: null;
+		final int savedSelStart = (savedFocusInEditor instanceof JTextField)
+			? ((JTextField) savedFocusInEditor).getSelectionStart()
+			: -1;
+		final int savedSelEnd = (savedFocusInEditor instanceof JTextField)
+			? ((JTextField) savedFocusInEditor).getSelectionEnd()
+			: -1;
+
 		lastInvocations = invocations;
 		lastSpiritPass = spiritPass;
+		lastMembers = members == null ? Collections.emptyList() : members;
 
 		partyStatusLabel.setText(inParty
-			? String.format("RuneLite Party Active | %d member%s", members.size(), members.size() == 1 ? "" : "s")
-			: "Solo mode (join RuneLite Party for group sync)");
+			? String.format("RuneLite Party Active | %d member%s", lastMembers.size(), lastMembers.size() == 1 ? "" : "s")
+			: "Solo mode (join RuneLite Party for Hub sync)");
 		partyStatusLabel.setForeground(inParty ? BundleType.LIFE.getColor() : ColorScheme.LIGHT_GRAY_COLOR);
 
 		stylePassButton(spirit1Btn, spiritPass == 1);
@@ -237,12 +336,42 @@ public class ToaPartySuppliesOptimizerPanel extends PluginPanel
 		{
 			updatingInvocationsUi = false;
 		}
+		updateInvocationsToggleLabel();
 
-		renderRecommendationCard(spiritPass, invocations, members, result);
-		renderPartyListCard(spiritPass, members);
+		// Close inline editor if that member left the party or Spirit pass changed
+		if (expandedMemberId != null)
+		{
+			boolean stillPresent = lastMembers.stream().anyMatch(m -> m.getMemberId() == expandedMemberId);
+			if (!stillPresent || (activeInlineEditor != null && activeInlineEditor.getSpiritPass() != spiritPass))
+			{
+				expandedMemberId = null;
+				activeInlineEditor = null;
+			}
+		}
+
+		renderRecommendationCard(spiritPass, invocations, lastMembers, result);
+		renderPartyListCard(spiritPass, lastMembers);
 
 		revalidate();
 		repaint();
+
+		if (savedFocusInEditor != null && activeInlineEditor != null
+			&& SwingUtilities.isDescendingFrom(savedFocusInEditor, activeInlineEditor))
+		{
+			SwingUtilities.invokeLater(() ->
+			{
+				savedFocusInEditor.requestFocusInWindow();
+				if (savedFocusInEditor instanceof JTextField && savedSelStart >= 0 && savedSelEnd >= 0)
+				{
+					SwingUtilities.invokeLater(() ->
+					{
+						JTextField tf = (JTextField) savedFocusInEditor;
+						int len = tf.getText().length();
+						tf.select(Math.min(savedSelStart, len), Math.min(savedSelEnd, len));
+					});
+				}
+			});
+		}
 
 		if (savedScrollY >= 0 && enclosingScroll != null)
 		{
@@ -277,7 +406,7 @@ public class ToaPartySuppliesOptimizerPanel extends PluginPanel
 
 		if (result == null || result.isEmpty())
 		{
-			JLabel empty = wrappedSmallLabel("Open the Helpful Spirit in the Nexus to scan Life, Chaos, and Power rolls.");
+			JLabel empty = wrappedSmallLabel("Open the Helpful Spirit or click Rolls on a teammate to enter Life, Chaos, and Power.");
 			empty.setBorder(BorderFactory.createEmptyBorder(6, 0, 2, 0));
 			recommendationCard.add(empty);
 			return;
@@ -392,19 +521,22 @@ public class ToaPartySuppliesOptimizerPanel extends PluginPanel
 	{
 		partyListCard.removeAll();
 
-		JLabel title = new JLabel("Party Supplies & Scans");
+		JPanel headerRow = new JPanel(new BorderLayout(4, 0));
+		headerRow.setBackground(ColorScheme.DARKER_GRAY_COLOR);
+		headerRow.setAlignmentX(LEFT_ALIGNMENT);
+		headerRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, 24));
+
+		JLabel title = new JLabel("Party & Spirit Rolls");
 		title.setFont(FontManager.getRunescapeBoldFont());
 		title.setForeground(Color.WHITE);
-		title.setAlignmentX(LEFT_ALIGNMENT);
-		partyListCard.add(title);
-		partyListCard.add(Box.createRigidArea(new Dimension(0, 4)));
 
-		JButton addTeammateBtn = smallButton("+ Add Teammate");
-		addTeammateBtn.setAlignmentX(LEFT_ALIGNMENT);
-		addTeammateBtn.setMaximumSize(new Dimension(Integer.MAX_VALUE, 24));
-		addTeammateBtn.setToolTipText("Manually enter a teammate's supplies & Spirit rolls (great when solo or teammates don't have the plugin)");
+		JButton addTeammateBtn = smallButton("+ Add");
+		addTeammateBtn.setToolTipText("Add an extra teammate who isn't in your RuneLite Party");
 		addTeammateBtn.addActionListener(e -> openTeammateEditor(null, false));
-		partyListCard.add(addTeammateBtn);
+
+		headerRow.add(title, BorderLayout.WEST);
+		headerRow.add(addTeammateBtn, BorderLayout.EAST);
+		partyListCard.add(headerRow);
 
 		if (members == null || members.isEmpty())
 		{
@@ -413,22 +545,31 @@ public class ToaPartySuppliesOptimizerPanel extends PluginPanel
 			return;
 		}
 
+		long localId = localMemberIdSupplier == null ? -1L : localMemberIdSupplier.getAsLong();
+
 		for (PlayerSupplyState p : members)
 		{
-			boolean editable = isEditableMember != null && isEditableMember.test(p.getMemberId());
+			boolean isLocal = p.getMemberId() == localId;
+			boolean isManual = isEditableMember != null && isEditableMember.test(p.getMemberId());
+			boolean isExpanded = expandedMemberId != null && expandedMemberId == p.getMemberId();
+
 			JPanel row = new JPanel();
 			row.setLayout(new BoxLayout(row, BoxLayout.Y_AXIS));
 			row.setBackground(ColorScheme.DARK_GRAY_COLOR);
 			row.setBorder(BorderFactory.createEmptyBorder(5, 6, 5, 6));
 			row.setAlignmentX(LEFT_ALIGNMENT);
 
-			// Line 1: Full RSN + [Keris] + Hub Party badge on its own line (never collides with buttons)
+			// Line 1: Full RSN + [Keris] + source badge
 			StringBuilder nameText = new StringBuilder(p.getDisplayName());
 			if (p.isHasSunKeris())
 			{
 				nameText.append(" [Keris]");
 			}
-			if (!p.isPluginSynced() && p.isHubPartySynced())
+			if (isManual)
+			{
+				nameText.append(" [Manual]");
+			}
+			else if (!isLocal && !p.isPluginSynced() && p.isHubPartySynced())
 			{
 				nameText.append(" [Hub]");
 			}
@@ -436,14 +577,14 @@ public class ToaPartySuppliesOptimizerPanel extends PluginPanel
 			nameLbl.setFont(FontManager.getRunescapeBoldFont());
 			nameLbl.setForeground(Color.WHITE);
 			nameLbl.setAlignmentX(LEFT_ALIGNMENT);
-			if (!p.isPluginSynced() && p.isHubPartySynced())
+			if (!isLocal && !p.isPluginSynced() && p.isHubPartySynced())
 			{
-				nameLbl.setToolTipText("Live inventory & Sun Keris synced from Hub Party Panel (Supply Pouch & Spirit rolls are not shared by Hub Party)");
+				nameLbl.setToolTipText("Live inventory & Sun Keris synced from Hub Party Panel");
 			}
 			row.add(nameLbl);
 
-			// Line 2: Controls + Scan status cleanly on their own line
-			JPanel actionRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 2));
+			// Line 2: Scan status + Account cycle + Rolls / Pouch inline toggle + Edit (manual)
+			JPanel actionRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 3, 2));
 			actionRow.setBackground(ColorScheme.DARK_GRAY_COLOR);
 			actionRow.setAlignmentX(LEFT_ALIGNMENT);
 
@@ -452,10 +593,7 @@ public class ToaPartySuppliesOptimizerPanel extends PluginPanel
 			actionRow.add(scanLbl);
 
 			AccountSharingType acctType = p.getEffectiveAccountType();
-			JButton shareToggle = new JButton(acctType.getShortLabel());
-			shareToggle.setFont(FontManager.getRunescapeSmallFont());
-			shareToggle.setMargin(new Insets(1, 5, 1, 5));
-			shareToggle.setFocusPainted(false);
+			JButton shareToggle = compactButton(acctType.getShortLabel());
 			if (acctType == AccountSharingType.GIM)
 			{
 				shareToggle.setForeground(new Color(0x5D, 0xAD, 0xE2));
@@ -472,38 +610,218 @@ public class ToaPartySuppliesOptimizerPanel extends PluginPanel
 			shareToggle.addActionListener(e -> onToggleShareable.accept(p.getMemberId()));
 			actionRow.add(shareToggle);
 
-			if (editable)
+			JButton rollsBtn = compactButton(isExpanded ? "Rolls ^" : "Rolls v");
+			rollsBtn.setForeground(isExpanded ? Color.BLACK : BundleType.POWER.getColor());
+			rollsBtn.setBackground(isExpanded ? BundleType.POWER.getColor() : ColorScheme.DARKER_GRAY_COLOR);
+			rollsBtn.setToolTipText("Enter or edit Life, Chaos, Power rolls inline");
+			rollsBtn.addActionListener(e -> toggleInlineEditor(p, isLocal, InlineMemberEditorPanel.TAB_LIFE));
+			actionRow.add(rollsBtn);
+
+			if (!isLocal)
 			{
-				JButton editBtn = new JButton("Edit");
-				editBtn.setFont(FontManager.getRunescapeSmallFont());
-				editBtn.setMargin(new Insets(1, 5, 1, 5));
-				editBtn.setFocusPainted(false);
-				editBtn.setToolTipText("Edit this teammate's supplies and Spirit rolls");
+				JButton pouchBtn = compactButton("Pouch");
+				pouchBtn.setForeground(AMBER);
+				pouchBtn.setToolTipText("Enter or adjust closed Supply Pouch items for " + p.getDisplayName());
+				pouchBtn.addActionListener(e -> openInlineEditorOnTab(p, false, InlineMemberEditorPanel.TAB_POUCH));
+				actionRow.add(pouchBtn);
+			}
+
+			if (isManual)
+			{
+				JButton editBtn = compactButton("Edit");
+				editBtn.setToolTipText("Rename, toggle Keris, edit brews/restores, or remove manual teammate");
 				editBtn.addActionListener(e -> openTeammateEditor(p, true));
 				actionRow.add(editBtn);
 			}
 			row.add(actionRow);
 
-			// Line 3: Held supplies wrapped cleanly
-			String heldText;
-			if (!p.isInventorySynced() && !p.isPluginSynced() && !p.isHubPartySynced())
-			{
-				heldText = "Held: Syncing...";
-			}
-			else
-			{
-				heldText = "Held: " + p.getCurrentSupplies().formatShort(true)
-					+ (!p.isPluginSynced() && p.isHubPartySynced() && p.isHasSupplyBag() ? " (+Pouch)" : "");
-			}
+			// Line 3: Held supplies (clearly showing Hub Party live inventory + manual Pouch when present)
+			String heldText = formatHeldLine(p, isLocal);
 			JLabel suppliesLbl = wrappedSmallLabel(heldText);
-			if (!p.isPluginSynced() && p.isHubPartySynced() && p.isHasSupplyBag())
+			if (!isLocal && !p.isPluginSynced() && p.isHubPartySynced() && p.isHasSupplyBag() && p.getPouchSupplies().isEmpty())
 			{
-				suppliesLbl.setToolTipText("Supply Pouch detected in inventory; contents inside the pouch aren't exposed by Hub Party Panel");
+				suppliesLbl.setToolTipText("Supply Pouch detected; click Pouch to add items inside their closed pouch");
 			}
 			row.add(suppliesLbl);
 
+			// Line 4: When scanned and collapsed, show 1-click quick lock pills (Auto / L / C / P)
+			if (!isExpanded && p.hasScannedSpirit(spiritPass) && onQuickLockBundle != null)
+			{
+				JPanel quickLockRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 2, 2));
+				quickLockRow.setBackground(ColorScheme.DARK_GRAY_COLOR);
+				quickLockRow.setAlignmentX(LEFT_ALIGNMENT);
+
+				JLabel lockLbl = smallLabel("Lock:");
+				quickLockRow.add(lockLbl);
+
+				BundleType locked = p.getClaimedBundle();
+				quickLockRow.add(createQuickLockBtn(p.getMemberId(), "Auto", null, locked == null, Color.WHITE));
+				for (BundleType bt : BundleType.values())
+				{
+					String shortTag = bt.getDisplayName().substring(0, 1);
+					JButton lBtn = createQuickLockBtn(p.getMemberId(), shortTag, bt, locked == bt, bt.getColor());
+					lBtn.setToolTipText("Lock " + bt.getDisplayName() + ": " + p.getOffer(bt).formatShort(false));
+					quickLockRow.add(lBtn);
+				}
+				row.add(quickLockRow);
+			}
+
+			// Expanded Inline Editor embedded directly inside this card
+			if (isExpanded)
+			{
+				if (activeInlineEditor == null
+					|| activeInlineEditor.getMemberId() != p.getMemberId()
+					|| activeInlineEditor.getSpiritPass() != spiritPass)
+				{
+					activeInlineEditor = createInlineEditor(p, isLocal, InlineMemberEditorPanel.TAB_LIFE);
+				}
+				row.add(Box.createRigidArea(new Dimension(0, 4)));
+				row.add(activeInlineEditor);
+			}
+
 			partyListCard.add(Box.createRigidArea(new Dimension(0, 4)));
 			partyListCard.add(row);
+		}
+	}
+
+	private String formatHeldLine(PlayerSupplyState p, boolean isLocal)
+	{
+		if (!isLocal && !p.isInventorySynced() && !p.isPluginSynced() && !p.isHubPartySynced())
+		{
+			return "Held: Syncing...";
+		}
+		boolean showSplitPouch = !isLocal && !p.isPluginSynced() && !p.getPouchSupplies().isEmpty();
+		if (showSplitPouch)
+		{
+			return "Inv: " + p.getInventorySupplies().formatShort(true)
+				+ " | Pouch: " + p.getPouchSupplies().formatShort(false);
+		}
+		String base = "Held: " + p.getCurrentSupplies().formatShort(true);
+		if (!isLocal && !p.isPluginSynced() && p.isHubPartySynced() && p.isHasSupplyBag())
+		{
+			return base + " (+Pouch)";
+		}
+		return base;
+	}
+
+	private JButton createQuickLockBtn(long memberId, String label, BundleType target, boolean active, Color accent)
+	{
+		JButton btn = compactButton(label);
+		btn.setBackground(active ? accent : ColorScheme.DARKER_GRAY_COLOR);
+		btn.setForeground(active ? Color.BLACK : ColorScheme.LIGHT_GRAY_COLOR);
+		btn.addActionListener(e -> onQuickLockBundle.accept(memberId, target));
+		return btn;
+	}
+
+	private void toggleInlineEditor(PlayerSupplyState member, boolean isLocal, String initialTab)
+	{
+		if (expandedMemberId != null && expandedMemberId == member.getMemberId())
+		{
+			expandedMemberId = null;
+			activeInlineEditor = null;
+		}
+		else
+		{
+			expandedMemberId = member.getMemberId();
+			activeInlineEditor = createInlineEditor(member, isLocal, initialTab);
+		}
+		renderPartyListCard(lastSpiritPass, lastMembers);
+		revalidate();
+		repaint();
+	}
+
+	private void openInlineEditorOnTab(PlayerSupplyState member, boolean isLocal, String tab)
+	{
+		if (expandedMemberId != null && expandedMemberId == member.getMemberId()
+			&& activeInlineEditor != null && tab.equals(activeInlineEditor.getActiveTab()))
+		{
+			expandedMemberId = null;
+			activeInlineEditor = null;
+		}
+		else
+		{
+			expandedMemberId = member.getMemberId();
+			activeInlineEditor = createInlineEditor(member, isLocal, tab);
+		}
+		renderPartyListCard(lastSpiritPass, lastMembers);
+		revalidate();
+		repaint();
+	}
+
+	private InlineMemberEditorPanel createInlineEditor(PlayerSupplyState member, boolean isLocal, String initialTab)
+	{
+		return new InlineMemberEditorPanel(
+			member,
+			isLocal,
+			lastSpiritPass,
+			lastInvocations,
+			initialTab,
+			submission ->
+			{
+				if (onApplyManualOverride != null)
+				{
+					onApplyManualOverride.accept(submission);
+				}
+			},
+			() ->
+			{
+				expandedMemberId = null;
+				activeInlineEditor = null;
+				renderPartyListCard(lastSpiritPass, lastMembers);
+				revalidate();
+				repaint();
+			}
+		);
+	}
+
+	private void updateInvocationsToggleLabel()
+	{
+		String prefix = invocationsExpanded ? "[-] " : "[+] ";
+		StringBuilder sb = new StringBuilder(prefix);
+		sb.append("RL ").append(lastInvocations.getRaidLevel());
+		sb.append(" | ").append(shortSupplyInvo(lastInvocations.getSupplyInvocation()));
+		if (lastInvocations.isDehydration())
+		{
+			sb.append(" | Dehy");
+		}
+		if (lastInvocations.isOnADiet())
+		{
+			sb.append(" | Diet");
+		}
+		if (lastInvocations.isOverlyDraining())
+		{
+			sb.append(" | OD");
+		}
+		invocationsToggleBtn.setText(sb.toString());
+	}
+
+	private void updateStrategyToggleLabel()
+	{
+		String prefix = strategyExpanded ? "[-] " : "[+] ";
+		OptimizerPreferences prefs = lastPreferences == null
+			? OptimizerPreferences.forPreset(OptimizerPreferences.Preset.BALANCED)
+			: lastPreferences;
+		String preset = prefs.getPreset().getDisplayName().replace(" (Meta)", "");
+		strategyToggleBtn.setText(prefix + "Strategy: " + preset + " | " + prefs.getRiskStyle().getDisplayName());
+	}
+
+	private static String shortSupplyInvo(SupplyInvocation sup)
+	{
+		if (sup == null)
+		{
+			return "100% Sup";
+		}
+		switch (sup)
+		{
+			case NO_HELP_NEEDED:
+				return "NHN";
+			case NEED_LESS_HELP:
+				return "Need Less";
+			case NEED_SOME_HELP:
+				return "Need Some";
+			case NONE:
+			default:
+				return "100% Sup";
 		}
 	}
 
@@ -523,6 +841,11 @@ public class ToaPartySuppliesOptimizerPanel extends PluginPanel
 		);
 		if (outcome.deleted && existing != null && onRemoveTeammate != null)
 		{
+			if (expandedMemberId != null && expandedMemberId == existing.getMemberId())
+			{
+				expandedMemberId = null;
+				activeInlineEditor = null;
+			}
 			onRemoveTeammate.accept(existing.getMemberId());
 		}
 		else if (outcome.savedState != null && onUpsertTeammate != null)
@@ -586,11 +909,34 @@ public class ToaPartySuppliesOptimizerPanel extends PluginPanel
 		return cb;
 	}
 
+	private JButton createCollapsibleHeaderButton()
+	{
+		JButton btn = new JButton();
+		btn.setFont(FontManager.getRunescapeSmallFont());
+		btn.setForeground(AMBER);
+		btn.setBackground(ColorScheme.DARK_GRAY_COLOR);
+		btn.setHorizontalAlignment(SwingConstants.LEFT);
+		btn.setMargin(new Insets(2, 6, 2, 6));
+		btn.setFocusPainted(false);
+		btn.setAlignmentX(LEFT_ALIGNMENT);
+		btn.setMaximumSize(new Dimension(Integer.MAX_VALUE, 22));
+		return btn;
+	}
+
 	private JButton smallButton(String text)
 	{
 		JButton btn = new JButton(text);
 		btn.setFont(FontManager.getRunescapeSmallFont());
 		btn.setMargin(new Insets(2, 6, 2, 6));
+		btn.setFocusPainted(false);
+		return btn;
+	}
+
+	private JButton compactButton(String text)
+	{
+		JButton btn = new JButton(text);
+		btn.setFont(FontManager.getRunescapeSmallFont());
+		btn.setMargin(new Insets(1, 4, 1, 4));
 		btn.setFocusPainted(false);
 		return btn;
 	}
@@ -604,7 +950,7 @@ public class ToaPartySuppliesOptimizerPanel extends PluginPanel
 		btn.setBackground(active ? BundleType.POWER.getColor() : ColorScheme.DARK_GRAY_COLOR);
 	}
 
-	private JPanel createCard(String title)
+	private JPanel createEmptyCard()
 	{
 		JPanel card = new JPanel();
 		card.setLayout(new BoxLayout(card, BoxLayout.Y_AXIS));
@@ -612,9 +958,14 @@ public class ToaPartySuppliesOptimizerPanel extends PluginPanel
 		card.setAlignmentX(LEFT_ALIGNMENT);
 		card.setBorder(BorderFactory.createCompoundBorder(
 			BorderFactory.createLineBorder(ColorScheme.MEDIUM_GRAY_COLOR),
-			BorderFactory.createEmptyBorder(8, 8, 8, 8)
+			BorderFactory.createEmptyBorder(6, 8, 6, 8)
 		));
+		return card;
+	}
 
+	private JPanel createCard(String title)
+	{
+		JPanel card = createEmptyCard();
 		JLabel lbl = new JLabel(title);
 		lbl.setFont(FontManager.getRunescapeBoldFont());
 		lbl.setForeground(Color.WHITE);

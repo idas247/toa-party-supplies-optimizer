@@ -1,13 +1,16 @@
 package com.toapartysuppliesoptimizer.party;
 
 import com.toapartysuppliesoptimizer.model.AccountSharingType;
+import com.toapartysuppliesoptimizer.model.BundleType;
 import com.toapartysuppliesoptimizer.model.PlayerSupplyState;
 import com.toapartysuppliesoptimizer.model.SupplyType;
 import com.toapartysuppliesoptimizer.model.SupplyVector;
+import com.toapartysuppliesoptimizer.ui.InlineMemberEditorPanel;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import net.runelite.api.Item;
 import net.runelite.api.gameval.ItemID;
@@ -153,5 +156,83 @@ class PartySupplyCoordinatorTest
 		// Outside raid, all RuneLite party members remain visible
 		List<PlayerSupplyState> lobbyMembers = coordinator.getOrderedMembers(false, 330, 1, Collections.emptySet());
 		assertEquals(3, lobbyMembers.size());
+	}
+
+	@Test
+	void manualPouchAndSpiritOverridePersistsAcrossLiveHubPartyUpdates()
+	{
+		PartySupplyCoordinator coordinator = new PartySupplyCoordinator(null);
+
+		// Hub Party teammate starts with 1 full Brew in inventory
+		Item[] inv1 = new Item[]{
+			new Item(ItemID._4DOSEPOTIONOFSARADOMIN, 1),
+			new Item(ItemID.TOA_MIDRAIDLOOT_BAG, 1)
+		};
+		coordinator.handlePartyDataUpdate(501L, "HubTeammate", inv1, null);
+
+		// User manually enters Pouch (1 Salt, 0.5 Ambrosia) and Spirit #1 rolls via inline editor
+		SupplyVector manualPouch = SupplyVector.builder()
+			.add(SupplyType.SALT, 2)
+			.add(SupplyType.AMBROSIA, 1)
+			.build();
+		Map<BundleType, SupplyVector> offers = PlayerSupplyState.bundleMap(
+			SupplyVector.builder().add(SupplyType.AMBROSIA, 4).add(SupplyType.NECTAR, 12).build(),
+			SupplyVector.builder().add(SupplyType.SALT, 2).add(SupplyType.AMBROSIA, 2).build(),
+			SupplyVector.builder().add(SupplyType.SALT, 4).add(SupplyType.ADRENALINE, 2).build()
+		);
+		coordinator.applyManualOverride(501L, manualPouch, true, 1, offers, null, true);
+
+		// 1-click quick lock to CHAOS
+		coordinator.setQuickLockBundle(501L, 1, BundleType.CHAOS);
+
+		// Live Hub Party tick arrives after teammate drinks 1 brew dose
+		Item[] inv2 = new Item[]{
+			new Item(ItemID._3DOSEPOTIONOFSARADOMIN, 1),
+			new Item(ItemID.TOA_MIDRAIDLOOT_BAG, 1)
+		};
+		assertTrue(coordinator.handlePartyDataUpdate(501L, "HubTeammate", inv2, null));
+
+		PlayerSupplyState teammate = coordinator.getOrderedMembers().get(0);
+		assertEquals(3, teammate.getInventorySupplies().get(SupplyType.BREW));
+		assertEquals(2, teammate.getPouchSupplies().get(SupplyType.SALT));
+		assertEquals(1, teammate.getPouchSupplies().get(SupplyType.AMBROSIA));
+		assertEquals(3, teammate.getCurrentSupplies().get(SupplyType.BREW));
+		assertEquals(2, teammate.getCurrentSupplies().get(SupplyType.SALT));
+		assertEquals(1, teammate.getCurrentSupplies().get(SupplyType.AMBROSIA));
+		assertTrue(teammate.hasScannedSpirit(1));
+		assertEquals(BundleType.CHAOS, teammate.getClaimedBundle());
+
+		// Clearing Spirit rolls resets scan to Waiting while keeping Pouch intact
+		coordinator.applyManualOverride(501L, manualPouch, true, 1, Collections.emptyMap(), null, false);
+		teammate = coordinator.getOrderedMembers().get(0);
+		assertFalse(teammate.hasScannedSpirit(1));
+		assertEquals(2, teammate.getPouchSupplies().get(SupplyType.SALT));
+		assertEquals(3, teammate.getCurrentSupplies().get(SupplyType.BREW));
+	}
+
+	@Test
+	void parsesAndFormatsDecimalWholeItemInputsAccurately()
+	{
+		assertEquals(1, InlineMemberEditorPanel.parseItemsToDoses("0.5", SupplyType.AMBROSIA));
+		assertEquals(2, InlineMemberEditorPanel.parseItemsToDoses("1", SupplyType.SALT));
+		assertEquals(3, InlineMemberEditorPanel.parseItemsToDoses("1.5", SupplyType.SALT));
+		assertEquals(1, InlineMemberEditorPanel.parseItemsToDoses("1/2", SupplyType.AMBROSIA));
+		assertEquals(6, InlineMemberEditorPanel.parseItemsToDoses("1.5", SupplyType.NECTAR));
+		assertEquals(1, InlineMemberEditorPanel.parseItemsToDoses("0.25", SupplyType.TEARS));
+		assertEquals(0, InlineMemberEditorPanel.parseItemsToDoses("", SupplyType.SALT));
+		assertEquals(0, InlineMemberEditorPanel.parseItemsToDoses("abc", SupplyType.SALT));
+
+		assertEquals("0", InlineMemberEditorPanel.formatDosesAsItems(0, SupplyType.SALT));
+		assertEquals("0.5", InlineMemberEditorPanel.formatDosesAsItems(1, SupplyType.AMBROSIA));
+		assertEquals("2", InlineMemberEditorPanel.formatDosesAsItems(4, SupplyType.SALT));
+		assertEquals("1.25", InlineMemberEditorPanel.formatDosesAsItems(5, SupplyType.NECTAR));
+	}
+
+	@Test
+	void ignoresUnknownPlaceholderGhostMembers()
+	{
+		PartySupplyCoordinator coordinator = new PartySupplyCoordinator(null);
+		assertFalse(coordinator.handlePartyDataUpdate(999L, "<unknown>", null, null));
+		assertTrue(coordinator.getOrderedMembers().isEmpty());
 	}
 }
