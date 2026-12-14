@@ -9,20 +9,22 @@ import lombok.NoArgsConstructor;
 import net.runelite.client.party.messages.PartyMemberMessage;
 
 /**
- * Syncs a party member's current supply doses (inventory + ToA supply pouch), Sun Keris presence,
- * and OSRS account sharing mode (Main / GIM + GIM group / Ironman) over RuneLite's core PartyService.
+ * Lightweight ToA-only supplement to RuneLite's core {@code PartyDataService} (Hub Party Panel).
+ *
+ * <p>Main inventory, worn gear (Sun Keris), and display name are synced exclusively via
+ * {@code PartyDataService}; this message only carries ToA-specific state that {@code PartyData}
+ * does not expose: closed ToA Supply Pouch contents (container 810), OSRS account sharing type
+ * (Main / GIM + GIM group / Ironman), and raid presence.</p>
  */
 @Data
 @NoArgsConstructor
 @AllArgsConstructor
 @EqualsAndHashCode(callSuper = true)
-public class ToaSupplyInventoryMessage extends PartyMemberMessage
+public class ToaSupplyPouchMessage extends PartyMemberMessage
 {
-	private String displayName;
+	private int[] pouchDoses;
 	private int accountTypeOrdinal;
 	private String gimGroupName;
-	private boolean hasSunKeris;
-	private int[] supplyDoses;
 	private boolean inRaid;
 	private int worldId;
 
@@ -31,8 +33,8 @@ public class ToaSupplyInventoryMessage extends PartyMemberMessage
 		return AccountSharingType.fromOrdinalSafe(accountTypeOrdinal);
 	}
 
-	public SupplyVector toSupplyVector()
+	public SupplyVector toPouchVector()
 	{
-		return SupplyVector.fromArray(supplyDoses);
+		return SupplyVector.fromArray(pouchDoses);
 	}
 }

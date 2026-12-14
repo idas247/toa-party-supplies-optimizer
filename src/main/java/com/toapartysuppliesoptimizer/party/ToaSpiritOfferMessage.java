@@ -21,7 +21,6 @@ import net.runelite.client.party.messages.PartyMemberMessage;
 @EqualsAndHashCode(callSuper = true)
 public class ToaSpiritOfferMessage extends PartyMemberMessage
 {
-	private String displayName;
 	private int spiritPass;
 	private int[] lifeDoses;
 	private int[] chaosDoses;

@@ -29,6 +29,20 @@ public class PlayerSupplyState
 	boolean hasSunKeris;
 
 	/**
+	 * Main inventory doses (synced from RuneLite's PartyDataService / Hub Party Panel for remote members,
+	 * or LocalSupplyTracker for the local player).
+	 */
+	@Builder.Default
+	SupplyVector inventorySupplies = SupplyVector.EMPTY;
+
+	/**
+	 * Closed ToA Supply Pouch doses (synced via ToaSupplyPouchMessage for plugin teammates,
+	 * or LocalSupplyTracker for the local player).
+	 */
+	@Builder.Default
+	SupplyVector pouchSupplies = SupplyVector.EMPTY;
+
+	/**
 	 * Combined doses currently held in inventory + ToA supply pouch.
 	 */
 	@Builder.Default
@@ -62,6 +76,27 @@ public class PlayerSupplyState
 	 */
 	@Builder.Default
 	boolean inventorySynced = true;
+
+	/**
+	 * True when this member is syncing via the native ToA Party Supplies Optimizer plugin
+	 * (full inventory + Supply Pouch + Spirit offers + account type).
+	 */
+	@Builder.Default
+	boolean pluginSynced = false;
+
+	/**
+	 * True when this member's live inventory/equipment/name has been synced via RuneLite's
+	 * built-in PartyDataService (used by Hub Party Panel).
+	 */
+	@Builder.Default
+	boolean hubPartySynced = false;
+
+	/**
+	 * True when a ToA Supply Pouch is currently observed in this member's inventory
+	 * (useful for flagging that Hub Party Panel cannot see items stored inside the pouch).
+	 */
+	@Builder.Default
+	boolean hasSupplyBag = false;
 
 	/**
 	 * Live raid presence metadata synced over PartyService so bankstanders in the same RuneLite party

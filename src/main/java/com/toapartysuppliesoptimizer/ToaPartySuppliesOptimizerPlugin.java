@@ -1,6 +1,7 @@
 package com.toapartysuppliesoptimizer;
 
 import com.google.inject.Provides;
+import com.toapartysuppliesoptimizer.model.AccountSharingType;
 import com.toapartysuppliesoptimizer.model.BundleType;
 import com.toapartysuppliesoptimizer.model.OptimizerPreferences;
 import com.toapartysuppliesoptimizer.model.PlayerSupplyState;
@@ -10,7 +11,7 @@ import com.toapartysuppliesoptimizer.model.SupplyVector;
 import com.toapartysuppliesoptimizer.party.PartySupplyCoordinator;
 import com.toapartysuppliesoptimizer.party.ToaInvocationsSyncMessage;
 import com.toapartysuppliesoptimizer.party.ToaSpiritOfferMessage;
-import com.toapartysuppliesoptimizer.party.ToaSupplyInventoryMessage;
+import com.toapartysuppliesoptimizer.party.ToaSupplyPouchMessage;
 import com.toapartysuppliesoptimizer.party.ToaSyncRequestMessage;
 import com.toapartysuppliesoptimizer.solver.GroupSupplySolver;
 import com.toapartysuppliesoptimizer.solver.OptimizationResult;
@@ -27,8 +28,11 @@ import com.toapartysuppliesoptimizer.ui.ToaPartySuppliesOptimizerPanel;
 import java.awt.image.BufferedImage;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -43,6 +47,7 @@ import net.runelite.api.GameState;
 import net.runelite.api.MenuAction;
 import net.runelite.api.MenuEntry;
 import net.runelite.api.Player;
+import net.runelite.api.WorldView;
 import net.runelite.api.clan.ClanID;
 import net.runelite.api.events.ChatMessage;
 import net.runelite.api.events.ClanChannelChanged;
@@ -56,16 +61,21 @@ import net.runelite.api.events.MenuOptionClicked;
 import net.runelite.api.events.VarbitChanged;
 import net.runelite.api.events.WidgetLoaded;
 import net.runelite.api.gameval.SoundEffectID;
+import net.runelite.api.gameval.VarClientID;
 import net.runelite.api.widgets.Widget;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.config.ConfigManager;
 import net.runelite.client.eventbus.Subscribe;
 import net.runelite.client.events.ConfigChanged;
 import net.runelite.client.events.PartyChanged;
+import net.runelite.client.party.PartyDataService;
+import net.runelite.client.party.PartyDataType;
+import net.runelite.client.party.PartyMember;
 import net.runelite.client.party.PartyService;
 import net.runelite.client.party.WSClient;
 import net.runelite.client.party.events.UserJoin;
 import net.runelite.client.party.events.UserPart;
+import net.runelite.client.party.messages.PartyData;
 import net.runelite.client.plugins.Plugin;
 import net.runelite.client.plugins.PluginDescriptor;
 import net.runelite.client.ui.ClientToolbar;
@@ -81,6 +91,17 @@ import net.runelite.client.util.ImageUtil;
 )
 public class ToaPartySuppliesOptimizerPlugin extends Plugin
 {
+	private static final int[] TOA_PARTY_NAME_VARCS = {
+		VarClientID.TOA_CLIENT_NAME0,
+		VarClientID.TOA_CLIENT_NAME1,
+		VarClientID.TOA_CLIENT_NAME2,
+		VarClientID.TOA_CLIENT_NAME3,
+		VarClientID.TOA_CLIENT_NAME4,
+		VarClientID.TOA_CLIENT_NAME5,
+		VarClientID.TOA_CLIENT_NAME6,
+		VarClientID.TOA_CLIENT_NAME7
+	};
+
 	@Inject
 	private Client client;
 
@@ -95,6 +116,9 @@ public class ToaPartySuppliesOptimizerPlugin extends Plugin
 
 	@Inject
 	private PartyService partyService;
+
+	@Inject
+	private PartyDataService partyDataService;
 
 	@Inject
 	private WSClient wsClient;
@@ -140,6 +164,11 @@ public class ToaPartySuppliesOptimizerPlugin extends Plugin
 	private boolean wasInRaid = false;
 	private int tickCounter = 0;
 	private String lastSyncedLocalName = "";
+	private SupplyVector lastBroadcastPouch = null;
+	private AccountSharingType lastBroadcastAccountType = null;
+	private String lastBroadcastGimGroup = null;
+	private boolean lastBroadcastInRaid = false;
+	private int lastBroadcastWorldId = -1;
 
 	// Thread-safe snapshots of client state so Swing EDT & executor threads never touch client.* directly
 	private volatile boolean running = false;
@@ -147,6 +176,7 @@ public class ToaPartySuppliesOptimizerPlugin extends Plugin
 	private volatile boolean cachedInNexus = false;
 	private volatile int cachedWorldId = 0;
 	private volatile String cachedLocalPlayerName = "You";
+	private volatile Set<String> cachedRaidPlayerNames = Collections.emptySet();
 
 	@Provides
 	ToaPartySuppliesOptimizerConfig provideConfig(ConfigManager configManager)
@@ -161,12 +191,14 @@ public class ToaPartySuppliesOptimizerPlugin extends Plugin
 		wasInRaid = false;
 		tickCounter = 0;
 		lastSyncedLocalName = "";
+		resetLastBroadcastMeta();
 		pendingSolveTask.set(null);
 		resetLatestResult();
 		cachedInRaid = false;
 		cachedInNexus = false;
 		cachedWorldId = 0;
 		cachedLocalPlayerName = "You";
+		cachedRaidPlayerNames = Collections.emptySet();
 		localSupplyTracker = new LocalSupplyTracker(client);
 		spiritTracker = new HelpfulSpiritTracker(client);
 		invocationTracker = new InvocationTracker(client);
@@ -176,10 +208,20 @@ public class ToaPartySuppliesOptimizerPlugin extends Plugin
 		solver = new GroupSupplySolver();
 		activePreferences = preferencesFromConfig(config);
 
-		wsClient.registerMessage(ToaSupplyInventoryMessage.class);
+		wsClient.registerMessage(ToaSupplyPouchMessage.class);
 		wsClient.registerMessage(ToaSpiritOfferMessage.class);
 		wsClient.registerMessage(ToaInvocationsSyncMessage.class);
 		wsClient.registerMessage(ToaSyncRequestMessage.class);
+
+		// Subscribe to RuneLite's core PartyDataService (shared with Hub Party Panel)
+		// so teammates without this plugin still sync their live inventory, worn gear (Sun Keris), and RSN.
+		partyDataService.subscribe(
+			this,
+			PartyDataType.CHARACTER_NAME,
+			PartyDataType.INV,
+			PartyDataType.WORN
+		);
+		partyCoordinator.syncAllFromPartyMembers();
 
 		panel = new ToaPartySuppliesOptimizerPanel(
 			activePreferences,
@@ -213,6 +255,7 @@ public class ToaPartySuppliesOptimizerPlugin extends Plugin
 			{
 				return;
 			}
+			partyCoordinator.syncAllFromPartyMembers();
 			if (client.getGameState() == GameState.LOGGED_IN)
 			{
 				refreshClientThreadCache();
@@ -220,6 +263,11 @@ public class ToaPartySuppliesOptimizerPlugin extends Plugin
 				localSupplyTracker.refreshAll();
 				invocationTracker.pollInvocationWidget();
 				syncLocalInventory(true);
+				partyCoordinator.broadcastSyncRequest();
+				recomputeAndRefreshUi();
+			}
+			else if (partyCoordinator.isInParty())
+			{
 				partyCoordinator.broadcastSyncRequest();
 				recomputeAndRefreshUi();
 			}
@@ -234,10 +282,17 @@ public class ToaPartySuppliesOptimizerPlugin extends Plugin
 		resetLatestResult();
 		wasInRaid = false;
 		lastSyncedLocalName = "";
-		wsClient.unregisterMessage(ToaSupplyInventoryMessage.class);
+		resetLastBroadcastMeta();
+		wsClient.unregisterMessage(ToaSupplyPouchMessage.class);
 		wsClient.unregisterMessage(ToaSpiritOfferMessage.class);
 		wsClient.unregisterMessage(ToaInvocationsSyncMessage.class);
 		wsClient.unregisterMessage(ToaSyncRequestMessage.class);
+		partyDataService.unsubscribe(
+			this,
+			PartyDataType.CHARACTER_NAME,
+			PartyDataType.INV,
+			PartyDataType.WORN
+		);
 
 		overlayManager.remove(spiritOverlay);
 		overlayManager.remove(inventorySupplyOverlay);
@@ -343,14 +398,16 @@ public class ToaPartySuppliesOptimizerPlugin extends Plugin
 	public void onGameTick(GameTick event)
 	{
 		tickCounter++;
+		Set<String> prevRaidNames = cachedRaidPlayerNames;
 		refreshClientThreadCache();
+		boolean raidRosterChanged = !prevRaidNames.equals(cachedRaidPlayerNames);
 
 		boolean inRaid = cachedInRaid;
 		if (!wasInRaid && inRaid)
 		{
 			// Entering a real ToA raid clears any sticky lobby Spirit pass override
 			spiritTracker.clearManualPassOverride();
-			syncLocalInventory(true);
+			syncLocalInventory(false);
 			recomputeAndRefreshUi();
 		}
 		if (wasInRaid && !inRaid && client.getGameState() == GameState.LOGGED_IN)
@@ -363,12 +420,12 @@ public class ToaPartySuppliesOptimizerPlugin extends Plugin
 			pendingDropTracker.clear();
 			groundDropTracker.clear();
 			resetLatestResult();
-			syncLocalInventory(true);
+			syncLocalInventory(false);
 			recomputeAndRefreshUi();
 		}
 		wasInRaid = inRaid;
 
-		boolean changed = false;
+		boolean changed = raidRosterChanged;
 		if (inRaid)
 		{
 			if (spiritTracker.updateRegionProgress())
@@ -399,7 +456,7 @@ public class ToaPartySuppliesOptimizerPlugin extends Plugin
 		}
 		if (changed)
 		{
-			syncLocalInventory(true);
+			syncLocalInventory(false);
 		}
 
 		// Poll ToA Party Board / Active Invocations widget every 2 ticks
@@ -421,7 +478,7 @@ public class ToaPartySuppliesOptimizerPlugin extends Plugin
 		boolean changed = false;
 		if (localSupplyTracker.onWidgetLoaded(event))
 		{
-			syncLocalInventory(true);
+			syncLocalInventory(false);
 			changed = true;
 		}
 		if (spiritTracker.onWidgetLoaded(event))
@@ -461,7 +518,7 @@ public class ToaPartySuppliesOptimizerPlugin extends Plugin
 				pendingDropTracker.reconcileLocalSupplies(snap.combined());
 				refreshPendingDrops(latestResult);
 			}
-			syncLocalInventory(true);
+			syncLocalInventory(false);
 			changed = true;
 		}
 		if (spiritTracker.onItemContainerChanged(event))
@@ -488,7 +545,7 @@ public class ToaPartySuppliesOptimizerPlugin extends Plugin
 		boolean changed = localSupplyTracker.onMenuOptionClicked(event);
 		if (changed)
 		{
-			syncLocalInventory(true);
+			syncLocalInventory(false);
 		}
 		if (spiritTracker.onMenuOptionClicked(event))
 		{
@@ -578,7 +635,7 @@ public class ToaPartySuppliesOptimizerPlugin extends Plugin
 				{
 					localSupplyTracker.seedClaimedBundleIntoPouch(offer);
 				}
-				syncLocalInventory(true);
+				syncLocalInventory(false);
 				syncLocalSpiritOffer(true);
 			}
 			else if (!spiritTracker.hasAllThreeOffers())
@@ -598,7 +655,7 @@ public class ToaPartySuppliesOptimizerPlugin extends Plugin
 	{
 		if (localSupplyTracker.onChatMessage(event))
 		{
-			syncLocalInventory(true);
+			syncLocalInventory(false);
 			recomputeAndRefreshUi();
 		}
 	}
@@ -639,7 +696,7 @@ public class ToaPartySuppliesOptimizerPlugin extends Plugin
 	{
 		if (event.getClanId() == ClanID.GROUP_IRONMAN && client.getGameState() == GameState.LOGGED_IN)
 		{
-			syncLocalInventory(true);
+			syncLocalInventory(false);
 			recomputeAndRefreshUi();
 		}
 	}
@@ -647,7 +704,10 @@ public class ToaPartySuppliesOptimizerPlugin extends Plugin
 	@Subscribe
 	public void onPartyChanged(PartyChanged event)
 	{
+		resetLastBroadcastMeta();
 		partyCoordinator.handlePartyChanged();
+		partyCoordinator.syncAllFromPartyMembers();
+		partyCoordinator.broadcastSyncRequest();
 		clientThread.invokeLater(() ->
 		{
 			if (!running)
@@ -666,6 +726,25 @@ public class ToaPartySuppliesOptimizerPlugin extends Plugin
 			}
 			recomputeAndRefreshUi();
 		});
+	}
+
+	@Subscribe
+	public void onPartyData(PartyData event)
+	{
+		if (event == null || partyCoordinator == null || event.getMemberId() == partyCoordinator.getLocalMemberId())
+		{
+			return;
+		}
+		// Skip unrelated PartyData ticks (coords, prayers, stats, energy, spec)
+		if (event.getCharacterName() == null && event.getInv() == null && event.getWorn() == null)
+		{
+			return;
+		}
+		PartyMember member = partyService.getMemberById(event.getMemberId());
+		if (partyCoordinator.handlePartyMemberData(member))
+		{
+			recomputeAndRefreshUi();
+		}
 	}
 
 	@Subscribe
@@ -700,13 +779,13 @@ public class ToaPartySuppliesOptimizerPlugin extends Plugin
 	}
 
 	@Subscribe
-	public void onToaSupplyInventoryMessage(ToaSupplyInventoryMessage msg)
+	public void onToaSupplyPouchMessage(ToaSupplyPouchMessage msg)
 	{
 		if (msg == null || msg.getMemberId() == partyCoordinator.getLocalMemberId())
 		{
 			return;
 		}
-		partyCoordinator.handleInventoryMessage(msg);
+		partyCoordinator.handlePouchMessage(msg);
 		recomputeAndRefreshUi();
 	}
 
@@ -819,20 +898,58 @@ public class ToaPartySuppliesOptimizerPlugin extends Plugin
 		recomputeAndRefreshUi();
 	}
 
-	private void syncLocalInventory(boolean broadcast)
+	private void resetLastBroadcastMeta()
+	{
+		lastBroadcastPouch = null;
+		lastBroadcastAccountType = null;
+		lastBroadcastGimGroup = null;
+		lastBroadcastInRaid = false;
+		lastBroadcastWorldId = -1;
+	}
+
+	/**
+	 * Updates local supply state and broadcasts {@link ToaSupplyPouchMessage} ONLY when ToA-specific
+	 * metadata not covered by RuneLite's {@code PartyDataService} changes (pouch contents, account type,
+	 * GIM group, inRaid, or worldId) — or when {@code forceBroadcastPouch} is true on join/sync.
+	 */
+	private void syncLocalInventory(boolean forceBroadcastPouch)
 	{
 		String name = getLocalPlayerName();
 		lastSyncedLocalName = name;
+		LocalSupplyTracker.SupplySnapshot snap = localSupplyTracker.getSnapshot();
+		AccountSharingType accountType = localSupplyTracker.detectAccountSharingType();
+		String gimGroup = localSupplyTracker.detectGimGroupName();
+		boolean inRaid = cachedInRaid;
+		int worldId = cachedWorldId;
+
+		boolean pouchMetaChanged = !Objects.equals(snap.getPouch(), lastBroadcastPouch)
+			|| accountType != lastBroadcastAccountType
+			|| !Objects.equals(gimGroup, lastBroadcastGimGroup)
+			|| inRaid != lastBroadcastInRaid
+			|| worldId != lastBroadcastWorldId;
+		boolean shouldBroadcastPouch = forceBroadcastPouch || pouchMetaChanged;
+
 		partyCoordinator.updateLocalInventory(
 			name,
-			localSupplyTracker.detectAccountSharingType(),
-			localSupplyTracker.detectGimGroupName(),
+			accountType,
+			gimGroup,
 			localSupplyTracker.isHasSunKeris(),
-			localSupplyTracker.getCombinedSupplies(),
-			cachedInRaid,
-			cachedWorldId,
-			broadcast
+			snap.getInventory(),
+			snap.getPouch(),
+			localSupplyTracker.isHasSupplyBag(),
+			inRaid,
+			worldId,
+			shouldBroadcastPouch
 		);
+
+		if (shouldBroadcastPouch && partyCoordinator.isInParty())
+		{
+			lastBroadcastPouch = snap.getPouch();
+			lastBroadcastAccountType = accountType;
+			lastBroadcastGimGroup = gimGroup;
+			lastBroadcastInRaid = inRaid;
+			lastBroadcastWorldId = worldId;
+		}
 	}
 
 	private void syncLocalSpiritOffer(boolean broadcast)
@@ -860,6 +977,39 @@ public class ToaPartySuppliesOptimizerPlugin extends Plugin
 		}
 		cachedWorldId = client.getWorld();
 		cachedLocalPlayerName = readLocalPlayerNameOnClientThread();
+		cachedRaidPlayerNames = cachedInRaid
+			? readActiveRaidPlayerNamesOnClientThread()
+			: Collections.emptySet();
+	}
+
+	private Set<String> readActiveRaidPlayerNamesOnClientThread()
+	{
+		Set<String> names = new HashSet<>();
+		for (int varcId : TOA_PARTY_NAME_VARCS)
+		{
+			String raw = client.getVarcStrValue(varcId);
+			String norm = PartySupplyCoordinator.normalizePlayerName(raw);
+			if (!norm.isEmpty())
+			{
+				names.add(norm);
+			}
+		}
+		WorldView wv = client.getTopLevelWorldView();
+		if (wv != null)
+		{
+			for (Player p : wv.players())
+			{
+				if (p != null && p.getName() != null)
+				{
+					String norm = PartySupplyCoordinator.normalizePlayerName(p.getName());
+					if (!norm.isEmpty())
+					{
+						names.add(norm);
+					}
+				}
+			}
+		}
+		return names.isEmpty() ? Collections.emptySet() : Collections.unmodifiableSet(names);
 	}
 
 	private void resetLatestResult()
@@ -905,7 +1055,8 @@ public class ToaPartySuppliesOptimizerPlugin extends Plugin
 		final int pass = spiritTracker.getSpiritPass();
 		final RaidInvocations invocs = invocationTracker.getInvocations();
 		final OptimizerPreferences prefs = activePreferences;
-		final List<PlayerSupplyState> uiMembers = partyCoordinator.getOrderedMembers(inRaid, worldId, pass);
+		final Set<String> raidNames = cachedRaidPlayerNames;
+		final List<PlayerSupplyState> uiMembers = partyCoordinator.getOrderedMembers(inRaid, worldId, pass, raidNames);
 		final boolean inParty = partyCoordinator.isInParty();
 
 		final long localMemberId = getLocalMemberId();

@@ -117,6 +117,38 @@ public final class SupplyItemMapper
 		return itemId == ItemID.KERIS_PARTISAN_SUN;
 	}
 
+	public static boolean containsSunKeris(Item[] items)
+	{
+		if (items == null || items.length == 0)
+		{
+			return false;
+		}
+		for (Item item : items)
+		{
+			if (item != null && item.getQuantity() > 0 && isSunKeris(item.getId()))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	public static boolean containsSupplyBag(Item[] items)
+	{
+		if (items == null || items.length == 0)
+		{
+			return false;
+		}
+		for (Item item : items)
+		{
+			if (item != null && item.getQuantity() > 0 && isSupplyBag(item.getId()))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
 	public static SupplyVector fromItems(Item[] items, boolean toaOnly)
 	{
 		if (items == null || items.length == 0)

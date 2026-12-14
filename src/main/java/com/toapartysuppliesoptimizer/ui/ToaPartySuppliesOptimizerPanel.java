@@ -422,12 +422,24 @@ public class ToaPartySuppliesOptimizerPanel extends PluginPanel
 			row.setBorder(BorderFactory.createEmptyBorder(5, 6, 5, 6));
 			row.setAlignmentX(LEFT_ALIGNMENT);
 
-			// Line 1: Full RSN + [Keris] on its own line (never collides with buttons)
-			String nameText = p.getDisplayName() + (p.isHasSunKeris() ? " [Keris]" : "");
-			JLabel nameLbl = new JLabel(nameText);
+			// Line 1: Full RSN + [Keris] + Hub Party badge on its own line (never collides with buttons)
+			StringBuilder nameText = new StringBuilder(p.getDisplayName());
+			if (p.isHasSunKeris())
+			{
+				nameText.append(" [Keris]");
+			}
+			if (!p.isPluginSynced() && p.isHubPartySynced())
+			{
+				nameText.append(" [Hub]");
+			}
+			JLabel nameLbl = new JLabel(nameText.toString());
 			nameLbl.setFont(FontManager.getRunescapeBoldFont());
 			nameLbl.setForeground(Color.WHITE);
 			nameLbl.setAlignmentX(LEFT_ALIGNMENT);
+			if (!p.isPluginSynced() && p.isHubPartySynced())
+			{
+				nameLbl.setToolTipText("Live inventory & Sun Keris synced from Hub Party Panel (Supply Pouch & Spirit rolls are not shared by Hub Party)");
+			}
 			row.add(nameLbl);
 
 			// Line 2: Controls + Scan status cleanly on their own line
@@ -473,7 +485,21 @@ public class ToaPartySuppliesOptimizerPanel extends PluginPanel
 			row.add(actionRow);
 
 			// Line 3: Held supplies wrapped cleanly
-			JLabel suppliesLbl = wrappedSmallLabel("Held: " + p.getCurrentSupplies().formatShort(true));
+			String heldText;
+			if (!p.isInventorySynced() && !p.isPluginSynced() && !p.isHubPartySynced())
+			{
+				heldText = "Held: Syncing...";
+			}
+			else
+			{
+				heldText = "Held: " + p.getCurrentSupplies().formatShort(true)
+					+ (!p.isPluginSynced() && p.isHubPartySynced() && p.isHasSupplyBag() ? " (+Pouch)" : "");
+			}
+			JLabel suppliesLbl = wrappedSmallLabel(heldText);
+			if (!p.isPluginSynced() && p.isHubPartySynced() && p.isHasSupplyBag())
+			{
+				suppliesLbl.setToolTipText("Supply Pouch detected in inventory; contents inside the pouch aren't exposed by Hub Party Panel");
+			}
 			row.add(suppliesLbl);
 
 			partyListCard.add(Box.createRigidArea(new Dimension(0, 4)));
