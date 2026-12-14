@@ -1,4 +1,4 @@
-# ToA Supply Optimizer
+# ToA Party Supply Optimizer
 
 Optimizes **Tombs of Amascut** Helpful Spirit (**Life**, **Chaos**, **Power**) selections across your party using live inventory and supply pouch tracking, active raid invocations, OSRS Main/GIM/Ironman sharing rules, and Spirit #1 -> Spirit #2 lookahead.
 
