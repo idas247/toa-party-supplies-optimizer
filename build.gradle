@@ -14,7 +14,7 @@ repositories {
 }
 
 def runeLiteVersion = 'latest.release'
-def pluginMainClass = 'com.toapartysupplyoptimizer.ToaPartySupplyOptimizerPluginTest'
+def pluginMainClass = 'com.toapartysuppliesoptimizer.ToaPartySuppliesOptimizerPluginTest'
 
 dependencies {
 	compileOnly group: 'net.runelite', name: 'client', version: runeLiteVersion
@@ -28,7 +28,7 @@ dependencies {
 	testImplementation group: 'net.runelite', name: 'jshell', version: runeLiteVersion
 }
 
-group = 'com.toapartysupplyoptimizer'
+group = 'com.toapartysuppliesoptimizer'
 version = '0.1.0'
 
 tasks.withType(JavaCompile).configureEach {
