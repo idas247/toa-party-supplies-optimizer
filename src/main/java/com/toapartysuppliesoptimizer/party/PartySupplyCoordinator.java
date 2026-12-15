@@ -36,6 +36,8 @@ public class PartySupplyCoordinator
 	private final Map<Long, PlayerSupplyState> members = new ConcurrentHashMap<>();
 	private final Map<Long, PlayerSupplyState> manualMembers = new ConcurrentHashMap<>();
 	private final Map<Long, AccountSharingType> manualAccountTypeOverrides = new ConcurrentHashMap<>();
+	private volatile String localGimGroupName = "";
+	private volatile Set<String> localGimMemberNames = Collections.emptySet();
 	private long nextManualId = -1000L;
 
 	public PartySupplyCoordinator(PartyService partyService)
@@ -50,6 +52,79 @@ public class PartySupplyCoordinator
 			return partyService.getLocalMember().getMemberId();
 		}
 		return SOLO_LOCAL_MEMBER_ID;
+	}
+
+	/**
+	 * Updates the local player's Group Ironman group name and normalized member RSN roster
+	 * (read from {@code ClanID.GROUP_IRONMAN}) so Hub Party Panel teammates in the same GIM group
+	 * are automatically tagged as shareable GIM teammates instead of defaulting to Main or isolated GIM.
+	 *
+	 * @return true if any tracked party member's account type or GIM group changed
+	 */
+	public boolean setLocalGimRoster(String groupName, Set<String> normalizedMemberNames)
+	{
+		String nextGroup = groupName == null ? "" : groupName.trim();
+		Set<String> nextMembers = (normalizedMemberNames == null || normalizedMemberNames.isEmpty())
+			? Collections.emptySet()
+			: Collections.unmodifiableSet(new HashSet<>(normalizedMemberNames));
+
+		boolean rosterChanged = !Objects.equals(nextGroup, localGimGroupName)
+			|| !Objects.equals(nextMembers, localGimMemberNames);
+		this.localGimGroupName = nextGroup;
+		this.localGimMemberNames = nextMembers;
+
+		if (nextGroup.isEmpty() && nextMembers.isEmpty())
+		{
+			return false;
+		}
+
+		long localId = getLocalMemberId();
+		AtomicBoolean anyMemberUpdated = new AtomicBoolean(false);
+		for (Long key : members.keySet())
+		{
+			if (key == localId)
+			{
+				continue;
+			}
+			members.computeIfPresent(key, (id, existing) ->
+			{
+				if (existing.isPluginSynced())
+				{
+					return existing;
+				}
+				boolean inLocalGim = isInLocalGimRoster(existing.getDisplayName());
+				AccountSharingType override = manualAccountTypeOverrides.get(id);
+				AccountSharingType nextType = override != null
+					? override
+					: (inLocalGim ? AccountSharingType.GIM : existing.getEffectiveAccountType());
+				String curGim = existing.getGimGroupName() == null ? "" : existing.getGimGroupName().trim();
+				String nextGim = curGim;
+				if (nextType == AccountSharingType.GIM && curGim.isEmpty() && !nextGroup.isEmpty())
+				{
+					nextGim = nextGroup;
+				}
+				if (nextType == existing.getEffectiveAccountType() && Objects.equals(nextGim, curGim))
+				{
+					return existing;
+				}
+				anyMemberUpdated.set(true);
+				return existing.toBuilder()
+					.accountSharingType(nextType)
+					.gimGroupName(nextGim)
+					.build();
+			});
+		}
+		return rosterChanged && anyMemberUpdated.get();
+	}
+
+	private boolean isInLocalGimRoster(String displayName)
+	{
+		Set<String> roster = this.localGimMemberNames;
+		if (roster == null || roster.isEmpty() || isPlaceholderName(displayName))
+		{
+			return false;
+		}
+		return roster.contains(normalizePlayerName(displayName));
 	}
 
 	public boolean isInParty()
@@ -293,8 +368,18 @@ public class PartySupplyCoordinator
 				: (existing != null && existing.getDisplayName() != null && !existing.getDisplayName().isEmpty()
 					? existing.getDisplayName()
 					: resolveMemberName(id, null));
-			AccountSharingType effectiveType = manualAccountTypeOverrides.getOrDefault(
-				id, existing != null ? existing.getEffectiveAccountType() : AccountSharingType.MAIN);
+			boolean inLocalGim = (existing == null || !existing.isPluginSynced()) && isInLocalGimRoster(nextName);
+			AccountSharingType defaultType = inLocalGim
+				? AccountSharingType.GIM
+				: (existing != null ? existing.getEffectiveAccountType() : AccountSharingType.MAIN);
+			AccountSharingType effectiveType = manualAccountTypeOverrides.getOrDefault(id, defaultType);
+			String existingGim = existing != null && existing.getGimGroupName() != null ? existing.getGimGroupName().trim() : "";
+			String nextGim = existingGim;
+			if (effectiveType == AccountSharingType.GIM && nextGim.isEmpty() && !localGimGroupName.isEmpty()
+				&& (inLocalGim || manualAccountTypeOverrides.get(id) == AccountSharingType.GIM))
+			{
+				nextGim = localGimGroupName;
+			}
 			SupplyVector nextInv = hasInv
 				? invSupplies
 				: (existing != null ? existing.getInventorySupplies() : SupplyVector.EMPTY);
@@ -312,6 +397,7 @@ public class PartySupplyCoordinator
 				&& existing.isHubPartySynced()
 				&& Objects.equals(nextName, existing.getDisplayName())
 				&& effectiveType == existing.getEffectiveAccountType()
+				&& Objects.equals(nextGim, existingGim)
 				&& Objects.equals(nextInv, existing.getInventorySupplies())
 				&& Objects.equals(nextCombined, existing.getCurrentSupplies())
 				&& nextInvSynced == existing.isInventorySynced()
@@ -328,6 +414,7 @@ public class PartySupplyCoordinator
 			return b
 				.displayName(nextName)
 				.accountSharingType(effectiveType)
+				.gimGroupName(nextGim)
 				.hasSunKeris(nextKeris)
 				.inventorySupplies(nextInv)
 				.pouchSupplies(existingPouch)
@@ -662,18 +749,33 @@ public class PartySupplyCoordinator
 	{
 		if (manualMembers.containsKey(memberId))
 		{
-			manualMembers.computeIfPresent(memberId, (id, cur) -> cur.toBuilder()
-				.accountSharingType(cur.getEffectiveAccountType().next())
-				.build());
+			manualMembers.computeIfPresent(memberId, (id, cur) ->
+			{
+				AccountSharingType next = cur.getEffectiveAccountType().next();
+				String curGim = cur.getGimGroupName() == null ? "" : cur.getGimGroupName().trim();
+				String nextGim = (next == AccountSharingType.GIM && curGim.isEmpty() && !localGimGroupName.isEmpty())
+					? localGimGroupName
+					: curGim;
+				return cur.toBuilder()
+					.accountSharingType(next)
+					.gimGroupName(nextGim)
+					.build();
+			});
 			return;
 		}
 		members.computeIfPresent(memberId, (id, current) ->
 		{
 			AccountSharingType next = current.getEffectiveAccountType().next();
 			manualAccountTypeOverrides.put(id, next);
-			// Preserve gimGroupName so cycling GIM -> IM -> Main -> GIM does not lose real GIM group identity
+			String curGim = current.getGimGroupName() == null ? "" : current.getGimGroupName().trim();
+			// When a GIM player manually cycles a live teammate to GIM and their group name is unknown
+			// (e.g. Hub Party Panel teammate), attach the local GIM group name so they share drops together.
+			String nextGim = (next == AccountSharingType.GIM && curGim.isEmpty() && !localGimGroupName.isEmpty())
+				? localGimGroupName
+				: curGim;
 			return current.toBuilder()
 				.accountSharingType(next)
+				.gimGroupName(nextGim)
 				.build();
 		});
 	}

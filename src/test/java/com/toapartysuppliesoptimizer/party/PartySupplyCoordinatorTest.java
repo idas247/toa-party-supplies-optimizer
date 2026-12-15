@@ -2,9 +2,13 @@ package com.toapartysuppliesoptimizer.party;
 
 import com.toapartysuppliesoptimizer.model.AccountSharingType;
 import com.toapartysuppliesoptimizer.model.BundleType;
+import com.toapartysuppliesoptimizer.model.OptimizerPreferences;
 import com.toapartysuppliesoptimizer.model.PlayerSupplyState;
+import com.toapartysuppliesoptimizer.model.RaidInvocations;
 import com.toapartysuppliesoptimizer.model.SupplyType;
 import com.toapartysuppliesoptimizer.model.SupplyVector;
+import com.toapartysuppliesoptimizer.solver.GroupSupplySolver;
+import com.toapartysuppliesoptimizer.solver.OptimizationResult;
 import com.toapartysuppliesoptimizer.ui.InlineMemberEditorPanel;
 import java.util.Arrays;
 import java.util.Collections;
@@ -234,5 +238,122 @@ class PartySupplyCoordinatorTest
 		PartySupplyCoordinator coordinator = new PartySupplyCoordinator(null);
 		assertFalse(coordinator.handlePartyDataUpdate(999L, "<unknown>", null, null));
 		assertTrue(coordinator.getOrderedMembers().isEmpty());
+	}
+
+	@Test
+	void autoTagsGimTeammateAndPicksHigherAmbrosiaLifeWhenSharingChaos()
+	{
+		PartySupplyCoordinator coordinator = new PartySupplyCoordinator(null);
+		coordinator.setLocalGimRoster("Four Elders", new HashSet<>(Arrays.asList("elder yaya", "gim buddy")));
+		coordinator.updateLocalInventory(
+			"Elder Yaya",
+			AccountSharingType.GIM,
+			"Four Elders",
+			true,
+			SupplyVector.builder().add(SupplyType.BREW, 16).add(SupplyType.RESTORE, 16).build(),
+			SupplyVector.EMPTY,
+			false,
+			true,
+			477,
+			false
+		);
+
+		// Hub Party teammate arrives with lower held brews/restores and no native plugin
+		Item[] mateInv = new Item[]{
+			new Item(ItemID._4DOSEPOTIONOFSARADOMIN, 1),
+			new Item(ItemID._4DOSE2RESTORE, 1)
+		};
+		coordinator.handlePartyDataUpdate(777L, "Gim Buddy", mateInv, null);
+
+		// Both rolled identical Chaos (5 Nectar, 2 Salt) and standard Power,
+		// while Elder Yaya rolled 2-Ambrosia Life and Gim Buddy rolled 1-Ambrosia Life
+		SupplyVector sameChaos = SupplyVector.builder()
+			.add(SupplyType.NECTAR, 20)
+			.add(SupplyType.SALT, 4)
+			.build();
+		SupplyVector stdPower = SupplyVector.builder()
+			.add(SupplyType.SALT, 4)
+			.add(SupplyType.ADRENALINE, 2)
+			.build();
+		SupplyVector life2Amb = SupplyVector.builder()
+			.add(SupplyType.AMBROSIA, 4)
+			.add(SupplyType.NECTAR, 20)
+			.add(SupplyType.TEARS, 20)
+			.add(SupplyType.SCARAB, 4)
+			.build();
+		SupplyVector life1Amb = SupplyVector.builder()
+			.add(SupplyType.AMBROSIA, 2)
+			.add(SupplyType.NECTAR, 20)
+			.add(SupplyType.TEARS, 20)
+			.add(SupplyType.SCARAB, 4)
+			.build();
+
+		coordinator.applyManualOverride(
+			PartySupplyCoordinator.SOLO_LOCAL_MEMBER_ID,
+			SupplyVector.EMPTY,
+			false,
+			1,
+			PlayerSupplyState.bundleMap(life2Amb, sameChaos, stdPower),
+			null,
+			true
+		);
+		coordinator.applyManualOverride(
+			777L,
+			SupplyVector.EMPTY,
+			true,
+			1,
+			PlayerSupplyState.bundleMap(life1Amb, sameChaos, stdPower),
+			null,
+			true
+		);
+
+		List<PlayerSupplyState> members = coordinator.getOrderedMembers();
+		assertEquals(2, members.size());
+		PlayerSupplyState local = members.get(0);
+		PlayerSupplyState mate = members.get(1);
+
+		// Hub Party teammate was auto-detected as GIM in "Four Elders" and can share both ways
+		assertEquals(AccountSharingType.GIM, mate.getEffectiveAccountType());
+		assertEquals("Four Elders", mate.getGimGroupName());
+		assertTrue(local.canDropTo(mate));
+		assertTrue(mate.canDropTo(local));
+
+		// Solver MUST give Elder Yaya the 2-Ambrosia Life and Gim Buddy the identical Chaos (not vice versa!)
+		GroupSupplySolver solver = new GroupSupplySolver();
+		OptimizationResult result = solver.solve(
+			members,
+			1,
+			RaidInvocations.DEFAULT,
+			OptimizerPreferences.forPreset(OptimizerPreferences.Preset.BALANCED)
+		);
+		assertEquals(BundleType.LIFE, result.getRecommendedBundle(local.getMemberId()));
+		assertEquals(BundleType.CHAOS, result.getRecommendedBundle(mate.getMemberId()));
+	}
+
+	@Test
+	void manuallyCyclingHubMemberToGimInheritsLocalGimGroup()
+	{
+		PartySupplyCoordinator coordinator = new PartySupplyCoordinator(null);
+		coordinator.setLocalGimRoster("Four Elders", Collections.emptySet());
+		coordinator.updateLocalInventory(
+			"Elder Yaya",
+			AccountSharingType.GIM,
+			"Four Elders",
+			true,
+			SupplyVector.EMPTY,
+			SupplyVector.EMPTY,
+			false,
+			false,
+			477,
+			false
+		);
+		coordinator.handlePartyDataUpdate(888L, "UnlistedMate", new Item[]{new Item(ItemID._4DOSEPOTIONOFSARADOMIN, 1)}, null);
+
+		// Cycle Main -> GIM manually
+		coordinator.cycleMemberAccountType(888L);
+		PlayerSupplyState mate = coordinator.getOrderedMembers().get(1);
+		assertEquals(AccountSharingType.GIM, mate.getEffectiveAccountType());
+		assertEquals("Four Elders", mate.getGimGroupName());
+		assertTrue(coordinator.getOrderedMembers().get(0).canDropTo(mate));
 	}
 }

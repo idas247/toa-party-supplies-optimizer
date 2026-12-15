@@ -951,6 +951,7 @@ public class ToaPartySuppliesOptimizerPlugin extends Plugin
 		LocalSupplyTracker.SupplySnapshot snap = localSupplyTracker.getSnapshot();
 		AccountSharingType accountType = localSupplyTracker.detectAccountSharingType();
 		String gimGroup = localSupplyTracker.detectGimGroupName();
+		partyCoordinator.setLocalGimRoster(gimGroup, localSupplyTracker.detectGimGroupMemberNames());
 		boolean inRaid = cachedInRaid;
 		int worldId = cachedWorldId;
 
@@ -1009,6 +1010,13 @@ public class ToaPartySuppliesOptimizerPlugin extends Plugin
 		}
 		cachedWorldId = client.getWorld();
 		cachedLocalPlayerName = readLocalPlayerNameOnClientThread();
+		if (partyCoordinator != null && localSupplyTracker != null)
+		{
+			partyCoordinator.setLocalGimRoster(
+				localSupplyTracker.detectGimGroupName(),
+				localSupplyTracker.detectGimGroupMemberNames()
+			);
+		}
 		cachedRaidPlayerNames = cachedInRaid
 			? readActiveRaidPlayerNamesOnClientThread()
 			: Collections.emptySet();

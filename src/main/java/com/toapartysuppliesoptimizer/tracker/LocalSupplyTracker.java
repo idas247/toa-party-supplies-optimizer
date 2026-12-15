@@ -3,6 +3,9 @@ package com.toapartysuppliesoptimizer.tracker;
 import com.toapartysuppliesoptimizer.model.AccountSharingType;
 import com.toapartysuppliesoptimizer.model.SupplyType;
 import com.toapartysuppliesoptimizer.model.SupplyVector;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
 import lombok.Getter;
 import lombok.Value;
 import net.runelite.api.ChatMessageType;
@@ -11,7 +14,11 @@ import net.runelite.api.Item;
 import net.runelite.api.ItemContainer;
 import net.runelite.api.MenuAction;
 import net.runelite.api.clan.ClanChannel;
+import net.runelite.api.clan.ClanChannelMember;
 import net.runelite.api.clan.ClanID;
+import net.runelite.api.clan.ClanMember;
+import net.runelite.api.clan.ClanSettings;
+import net.runelite.client.util.Text;
 import net.runelite.api.events.ChatMessage;
 import net.runelite.api.events.GameTick;
 import net.runelite.api.events.ItemContainerChanged;
@@ -140,11 +147,61 @@ public class LocalSupplyTracker
 			return "";
 		}
 		ClanChannel gimChannel = client.getClanChannel(ClanID.GROUP_IRONMAN);
-		if (gimChannel == null || gimChannel.getName() == null)
+		if (gimChannel != null && gimChannel.getName() != null && !gimChannel.getName().trim().isEmpty())
 		{
-			return "";
+			return gimChannel.getName().trim();
 		}
-		return gimChannel.getName().trim();
+		ClanSettings gimSettings = client.getClanSettings(ClanID.GROUP_IRONMAN);
+		if (gimSettings != null && gimSettings.getName() != null && !gimSettings.getName().trim().isEmpty())
+		{
+			return gimSettings.getName().trim();
+		}
+		return "";
+	}
+
+	/**
+	 * Returns the normalized RSNs of all members in the local player's Group Ironman team
+	 * (from both ClanSettings and ClanChannel) so Hub Party teammates in the same GIM group
+	 * are automatically recognized as shareable GIM teammates.
+	 */
+	public Set<String> detectGimGroupMemberNames()
+	{
+		if (detectAccountSharingType() != AccountSharingType.GIM)
+		{
+			return Collections.emptySet();
+		}
+		Set<String> names = new HashSet<>();
+		ClanSettings gimSettings = client.getClanSettings(ClanID.GROUP_IRONMAN);
+		if (gimSettings != null && gimSettings.getMembers() != null)
+		{
+			for (ClanMember member : gimSettings.getMembers())
+			{
+				if (member != null && member.getName() != null)
+				{
+					String norm = Text.standardize(Text.toJagexName(member.getName()));
+					if (!norm.isEmpty())
+					{
+						names.add(norm);
+					}
+				}
+			}
+		}
+		ClanChannel gimChannel = client.getClanChannel(ClanID.GROUP_IRONMAN);
+		if (gimChannel != null && gimChannel.getMembers() != null)
+		{
+			for (ClanChannelMember member : gimChannel.getMembers())
+			{
+				if (member != null && member.getName() != null)
+				{
+					String norm = Text.standardize(Text.toJagexName(member.getName()));
+					if (!norm.isEmpty())
+					{
+						names.add(norm);
+					}
+				}
+			}
+		}
+		return names.isEmpty() ? Collections.emptySet() : Collections.unmodifiableSet(names);
 	}
 
 	/**
