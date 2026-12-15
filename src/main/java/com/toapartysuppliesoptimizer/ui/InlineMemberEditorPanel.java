@@ -18,8 +18,10 @@ import java.awt.Insets;
 import java.awt.event.ActionEvent;
 import java.awt.event.FocusAdapter;
 import java.awt.event.FocusEvent;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumMap;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 import javax.swing.BorderFactory;
@@ -71,6 +73,7 @@ public class InlineMemberEditorPanel extends JPanel
 	private final JPanel tabCards = new JPanel(cardLayout);
 	private final Map<String, JButton> tabButtons = new java.util.LinkedHashMap<>();
 	private final Map<BundleType, JButton> lockButtons = new EnumMap<>(BundleType.class);
+	private final List<JTextField> inputFields = new ArrayList<>();
 	private JButton lockAutoBtn;
 	private BundleType selectedLock;
 
@@ -167,11 +170,11 @@ public class InlineMemberEditorPanel extends JPanel
 			spiritFieldsTouched = true;
 			updateApplyButtonLabel();
 		};
-		lifeAmbrosia = new SupplyInputField(SupplyType.AMBROSIA, initLife.get(SupplyType.AMBROSIA), markSpiritTouched, this::submitApply);
-		lifeNectar = new SupplyInputField(SupplyType.NECTAR, initLife.get(SupplyType.NECTAR), markSpiritTouched, this::submitApply);
-		lifeTears = new SupplyInputField(SupplyType.TEARS, initLife.get(SupplyType.TEARS), markSpiritTouched, this::submitApply);
-		lifeScarab = new SupplyInputField(SupplyType.SCARAB, initLife.get(SupplyType.SCARAB), markSpiritTouched, this::submitApply);
-		lifeSilk = new SupplyInputField(SupplyType.SILK, initLife.get(SupplyType.SILK), markSpiritTouched, this::submitApply);
+		lifeAmbrosia = registerInput(new SupplyInputField(SupplyType.AMBROSIA, initLife.get(SupplyType.AMBROSIA), markSpiritTouched, this::submitApply));
+		lifeNectar = registerInput(new SupplyInputField(SupplyType.NECTAR, initLife.get(SupplyType.NECTAR), markSpiritTouched, this::submitApply));
+		lifeTears = registerInput(new SupplyInputField(SupplyType.TEARS, initLife.get(SupplyType.TEARS), markSpiritTouched, this::submitApply));
+		lifeScarab = registerInput(new SupplyInputField(SupplyType.SCARAB, initLife.get(SupplyType.SCARAB), markSpiritTouched, this::submitApply));
+		lifeSilk = registerInput(new SupplyInputField(SupplyType.SILK, initLife.get(SupplyType.SILK), markSpiritTouched, this::submitApply));
 
 		JPanel lifePanel = createFieldGrid();
 		addFieldRow(lifePanel, 0, "Ambrosia", lifeAmbrosia);
@@ -182,11 +185,11 @@ public class InlineMemberEditorPanel extends JPanel
 		tabCards.add(wrapTop(lifePanel), TAB_LIFE);
 
 		// Chaos card
-		chaosSalt = new SupplyInputField(SupplyType.SALT, initChaos.get(SupplyType.SALT), markSpiritTouched, this::submitApply);
-		chaosAmbrosia = new SupplyInputField(SupplyType.AMBROSIA, initChaos.get(SupplyType.AMBROSIA), markSpiritTouched, this::submitApply);
-		chaosAdren = new SupplyInputField(SupplyType.ADRENALINE, initChaos.get(SupplyType.ADRENALINE), markSpiritTouched, this::submitApply);
-		chaosNectar = new SupplyInputField(SupplyType.NECTAR, initChaos.get(SupplyType.NECTAR), markSpiritTouched, this::submitApply);
-		chaosTears = new SupplyInputField(SupplyType.TEARS, initChaos.get(SupplyType.TEARS), markSpiritTouched, this::submitApply);
+		chaosSalt = registerInput(new SupplyInputField(SupplyType.SALT, initChaos.get(SupplyType.SALT), markSpiritTouched, this::submitApply));
+		chaosAmbrosia = registerInput(new SupplyInputField(SupplyType.AMBROSIA, initChaos.get(SupplyType.AMBROSIA), markSpiritTouched, this::submitApply));
+		chaosAdren = registerInput(new SupplyInputField(SupplyType.ADRENALINE, initChaos.get(SupplyType.ADRENALINE), markSpiritTouched, this::submitApply));
+		chaosNectar = registerInput(new SupplyInputField(SupplyType.NECTAR, initChaos.get(SupplyType.NECTAR), markSpiritTouched, this::submitApply));
+		chaosTears = registerInput(new SupplyInputField(SupplyType.TEARS, initChaos.get(SupplyType.TEARS), markSpiritTouched, this::submitApply));
 
 		JPanel chaosPanel = createFieldGrid();
 		addFieldRow(chaosPanel, 0, "Salt", chaosSalt);
@@ -197,8 +200,8 @@ public class InlineMemberEditorPanel extends JPanel
 		tabCards.add(wrapTop(chaosPanel), TAB_CHAOS);
 
 		// Power card
-		powerSalt = new SupplyInputField(SupplyType.SALT, initPower.get(SupplyType.SALT), markSpiritTouched, this::submitApply);
-		powerAdren = new SupplyInputField(SupplyType.ADRENALINE, initPower.get(SupplyType.ADRENALINE), markSpiritTouched, this::submitApply);
+		powerSalt = registerInput(new SupplyInputField(SupplyType.SALT, initPower.get(SupplyType.SALT), markSpiritTouched, this::submitApply));
+		powerAdren = registerInput(new SupplyInputField(SupplyType.ADRENALINE, initPower.get(SupplyType.ADRENALINE), markSpiritTouched, this::submitApply));
 
 		JPanel powerPanel = createFieldGrid();
 		addFieldRow(powerPanel, 0, "Salt", powerSalt);
@@ -206,13 +209,13 @@ public class InlineMemberEditorPanel extends JPanel
 		tabCards.add(wrapTop(powerPanel), TAB_POWER);
 
 		// Pouch card
-		pouchSalt = new SupplyInputField(SupplyType.SALT, initPouch.get(SupplyType.SALT), null, this::submitApply);
-		pouchAmbrosia = new SupplyInputField(SupplyType.AMBROSIA, initPouch.get(SupplyType.AMBROSIA), null, this::submitApply);
-		pouchAdren = new SupplyInputField(SupplyType.ADRENALINE, initPouch.get(SupplyType.ADRENALINE), null, this::submitApply);
-		pouchNectar = new SupplyInputField(SupplyType.NECTAR, initPouch.get(SupplyType.NECTAR), null, this::submitApply);
-		pouchTears = new SupplyInputField(SupplyType.TEARS, initPouch.get(SupplyType.TEARS), null, this::submitApply);
-		pouchScarab = new SupplyInputField(SupplyType.SCARAB, initPouch.get(SupplyType.SCARAB), null, this::submitApply);
-		pouchSilk = new SupplyInputField(SupplyType.SILK, initPouch.get(SupplyType.SILK), null, this::submitApply);
+		pouchSalt = registerInput(new SupplyInputField(SupplyType.SALT, initPouch.get(SupplyType.SALT), null, this::submitApply));
+		pouchAmbrosia = registerInput(new SupplyInputField(SupplyType.AMBROSIA, initPouch.get(SupplyType.AMBROSIA), null, this::submitApply));
+		pouchAdren = registerInput(new SupplyInputField(SupplyType.ADRENALINE, initPouch.get(SupplyType.ADRENALINE), null, this::submitApply));
+		pouchNectar = registerInput(new SupplyInputField(SupplyType.NECTAR, initPouch.get(SupplyType.NECTAR), null, this::submitApply));
+		pouchTears = registerInput(new SupplyInputField(SupplyType.TEARS, initPouch.get(SupplyType.TEARS), null, this::submitApply));
+		pouchScarab = registerInput(new SupplyInputField(SupplyType.SCARAB, initPouch.get(SupplyType.SCARAB), null, this::submitApply));
+		pouchSilk = registerInput(new SupplyInputField(SupplyType.SILK, initPouch.get(SupplyType.SILK), null, this::submitApply));
 
 		JPanel pouchCard = new JPanel();
 		pouchCard.setLayout(new BoxLayout(pouchCard, BoxLayout.Y_AXIS));
@@ -358,6 +361,27 @@ public class InlineMemberEditorPanel extends JPanel
 	public String getActiveTab()
 	{
 		return activeTab;
+	}
+
+	/**
+	 * Returns whichever input text field inside this editor currently holds Swing focus, or {@code null}.
+	 */
+	public JTextField findFocusedField()
+	{
+		for (JTextField field : inputFields)
+		{
+			if (field.isFocusOwner())
+			{
+				return field;
+			}
+		}
+		return null;
+	}
+
+	private SupplyInputField registerInput(SupplyInputField field)
+	{
+		inputFields.add(field.getTextField());
+		return field;
 	}
 
 	private void addTabButton(JPanel container, String key, String label, Color accent)
@@ -742,6 +766,11 @@ public class InlineMemberEditorPanel extends JPanel
 			{
 				onEdited.run();
 			}
+		}
+
+		JTextField getTextField()
+		{
+			return textField;
 		}
 
 		int getDoses()

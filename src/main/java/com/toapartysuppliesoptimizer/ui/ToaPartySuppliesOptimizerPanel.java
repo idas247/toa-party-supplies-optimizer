@@ -10,14 +10,12 @@ import com.toapartysuppliesoptimizer.solver.DropPlanGenerator;
 import com.toapartysuppliesoptimizer.solver.OptimizationResult;
 import java.awt.BorderLayout;
 import java.awt.Color;
-import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.GridLayout;
 import java.awt.Insets;
-import java.awt.KeyboardFocusManager;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -298,17 +296,11 @@ public class ToaPartySuppliesOptimizerPanel extends PluginPanel
 			: -1;
 
 		// Preserve keyboard focus & caret when user is actively typing inside an inline editor
-		Component focusOwner = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
-		final Component savedFocusInEditor = (activeInlineEditor != null && focusOwner != null
-			&& SwingUtilities.isDescendingFrom(focusOwner, activeInlineEditor))
-			? focusOwner
+		final JTextField savedFocusInEditor = activeInlineEditor != null
+			? activeInlineEditor.findFocusedField()
 			: null;
-		final int savedSelStart = (savedFocusInEditor instanceof JTextField)
-			? ((JTextField) savedFocusInEditor).getSelectionStart()
-			: -1;
-		final int savedSelEnd = (savedFocusInEditor instanceof JTextField)
-			? ((JTextField) savedFocusInEditor).getSelectionEnd()
-			: -1;
+		final int savedSelStart = savedFocusInEditor != null ? savedFocusInEditor.getSelectionStart() : -1;
+		final int savedSelEnd = savedFocusInEditor != null ? savedFocusInEditor.getSelectionEnd() : -1;
 
 		lastInvocations = invocations;
 		lastSpiritPass = spiritPass;
@@ -361,13 +353,12 @@ public class ToaPartySuppliesOptimizerPanel extends PluginPanel
 			SwingUtilities.invokeLater(() ->
 			{
 				savedFocusInEditor.requestFocusInWindow();
-				if (savedFocusInEditor instanceof JTextField && savedSelStart >= 0 && savedSelEnd >= 0)
+				if (savedSelStart >= 0 && savedSelEnd >= 0)
 				{
 					SwingUtilities.invokeLater(() ->
 					{
-						JTextField tf = (JTextField) savedFocusInEditor;
-						int len = tf.getText().length();
-						tf.select(Math.min(savedSelStart, len), Math.min(savedSelEnd, len));
+						int len = savedFocusInEditor.getText().length();
+						savedFocusInEditor.select(Math.min(savedSelStart, len), Math.min(savedSelEnd, len));
 					});
 				}
 			});
